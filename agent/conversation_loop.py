@@ -1545,6 +1545,7 @@ class _LoopState:
     response: Any = None  # None when every retry failed
     api_kwargs: Any = None  # None until built; read by the except handlers
     api_request_id: Any = None
+    credential_identity: Any = None
     _original_api_kwargs: Any = None
     _llm_middleware_trace: Any = None
     api_duration: Any = None
@@ -1597,6 +1598,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
         if _ng.action == "break":
             return None
         try:
+            s.credential_identity = None
             _run_phase(build_api_request, agent, s)
             if _run_phase(perform_api_call, agent, s).action == "break":
                 return None

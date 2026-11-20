@@ -3133,6 +3133,8 @@ class TestRunConversation:
 
     def test_codex_content_filter_incomplete_routes_to_policy_fallback(self, agent):
         self._setup_agent(agent)
+        agent._credential_pool_entry_id = "abc123"
+        agent._credential_pool = MagicMock(entry_id_for_api_key=MagicMock(return_value="abc123"))
         agent.api_mode = "codex_responses"
         agent.provider = "openai-codex"
         agent.base_url = "https://chatgpt.com/backend-api/codex"
@@ -3197,6 +3199,7 @@ class TestRunConversation:
         assert hook_events[0]["error_type"] == "ContentPolicyBlocked"
         assert hook_events[0]["retryable"] is False
         assert hook_events[0]["reason"] == FailoverReason.content_policy_blocked.value
+        assert hook_events[0]["credential_identity"] == {"credential_id": "abc123"}
         assert logical_completions == [
             (hook_events[0]["api_request_id"], "success")
         ]
@@ -3244,6 +3247,8 @@ class TestRunConversation:
 
     def test_request_scoped_api_hooks_fire_for_each_api_call(self, agent):
         self._setup_agent(agent)
+        agent._credential_pool_entry_id = "abc123"
+        agent._credential_pool = MagicMock(entry_id_for_api_key=MagicMock(return_value="abc123"))
         tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
         resp1 = _mock_response(content="", finish_reason="tool_calls", tool_calls=[tc])
         resp2 = _mock_response(content="Done searching", finish_reason="stop")
@@ -3286,6 +3291,8 @@ class TestRunConversation:
         assert any(msg.get("role") == "user" and msg.get("content") == "search something" for msg in pre_request_calls[0]["request_messages"])
         assert all("usage" in c and "response" in c for c in post_request_calls)
         assert all("assistant_message" in c["response"] for c in post_request_calls)
+        assert all(c["credential_id"] == "abc123" and "account_name" not in c
+                   for c in pre_request_calls + post_request_calls)
 
     def test_terminal_task_closes_logical_calls_before_metrics_scope(self, agent):
         from agent import relay_runtime
