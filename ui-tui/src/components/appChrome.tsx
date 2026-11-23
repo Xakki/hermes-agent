@@ -609,6 +609,33 @@ export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   return <Text color={color}>♥</Text>
 }
 
+function statusWorkspace(cols: number, essentialWidth: number, cwdLabel: string, title: string | undefined, t: Theme) {
+  const titleLabel = title ? ` ${title} ` : ''
+  const separator = ' · '
+  const titleWidth = stringWidth(titleLabel)
+  const both = statusRuleWidths(cols, `${cwdLabel}${separator}${titleLabel}`, essentialWidth)
+  const workspaceRoom = both.rightWidth - titleWidth - stringWidth(separator)
+  const showBoth = !!cwdLabel && !!titleLabel && workspaceRoom >= Math.min(12, stringWidth(cwdLabel))
+  const { leftWidth, rightWidth, separatorWidth } = showBoth ? both : statusRuleWidths(cols, titleLabel || cwdLabel, essentialWidth)
+  const showWorkspace = !!cwdLabel && (!titleLabel || showBoth)
+  const node = rightWidth > 0 ? (
+    <>
+      <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
+      <Box flexShrink={0} width={rightWidth}>
+        {showWorkspace && (
+          <Box flexShrink={0} width={showBoth ? workspaceRoom : rightWidth}>
+            <Text color={t.color.label} wrap="truncate-start">{cwdLabel}</Text>
+          </Box>
+        )}
+        {showBoth && <Text color={t.color.muted}>{separator}</Text>}
+        {titleLabel && <Text bold color={t.color.accent} wrap="truncate-end">{titleLabel}</Text>}
+      </Box>
+    </>
+  ) : null
+
+  return { leftWidth, node }
+}
+
 export function StatusRule({
   battery,
   focusView,
@@ -700,8 +727,7 @@ export function StatusRule({
     stringWidth(modelText) +
     (ctxLabel ? stringWidth(' │ ') + stringWidth(ctxLabel) : 0)
 
-  const rightLabel = sessionTitle && ok('title') ? ` ${sessionTitle} ` : cwdLabel
-  const { leftWidth, rightWidth, separatorWidth } = statusRuleWidths(cols, rightLabel, essentialWidth)
+  const { leftWidth, node: workspace } = statusWorkspace(cols, essentialWidth, cwdLabel, ok('title') ? sessionTitle : undefined, t)
 
   // Whole-segment progressive disclosure for the tail: a segment renders only
   // if it fits in the space left after the pinned essentials, evaluated in
@@ -946,16 +972,7 @@ export function StatusRule({
         <SpawnHud maxWidth={tailBudget} t={t} />
       </Box>
 
-      {rightWidth > 0 ? (
-        <>
-          <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
-          <Box flexShrink={0} width={rightWidth}>
-            <Text bold={!!sessionTitle} color={sessionTitle ? t.color.accent : t.color.label} wrap="truncate-end">
-              {rightLabel}
-            </Text>
-          </Box>
-        </>
-      ) : null}
+      {workspace}
     </Box>
   )
 }
