@@ -22,6 +22,7 @@ import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq, DetailsMode, Msg, PanelSection, SecretReq, SectionVisibility, SlashCatalog, SudoReq, VaultCodeReq, VaultSaveLoginReq, VaultUnlockReq } from '../types.js'
 
 import type { RewindSubmission } from './backtrackStore.js'
+import type { NextActionCard } from './nextAction.js'
 import type { SubmissionDestination } from './submissionDestination.js'
 
 export interface StateSetter<T> {
@@ -293,6 +294,7 @@ export interface OverlayState {
   widget: ActiveWidget | null
   journey: boolean
   modelPicker: boolean | { refresh?: boolean }
+  nextAction: NextActionCard | null
   pager: null | PagerState
   petPicker: boolean
   pluginsHub: boolean
