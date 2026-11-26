@@ -710,6 +710,7 @@ from hermes_cli.old_updater_main import (
     _write_web_ui_build_stamp,
 )
 from hermes_cli.main_install_repair import _cleanup_quarantined_exes, _recover_update_debts_on_startup
+from hermes_cli.main_install_repair import _check_selected_source_update
 from hermes_cli.main_install_repair import (  # frozen updater surface: update_cmd*.py resolve these via _m()
     _UPDATE_REEXEC_ENV,
     _clear_lazy_refresh_incomplete_marker,
@@ -2112,18 +2113,7 @@ def _update_preflight_handled(args) -> bool:
         record_refusal_receipt(refusal)
         sys.exit(2)
 
-    if getattr(args, "check", False):
-        # --check honors --branch so its answer matches what update would pull.
-        branch = _resolve_update_branch(args)
-        from hermes_cli.update_cmd import _cmd_update_check
-
-        _cmd_update_check(
-            branch=branch,
-            branch_explicit=bool(getattr(args, "branch", None)),
-            **({"channel": args.channel} if getattr(args, "channel", None) else {}),
-        )
-        return True
-    return False
+    return _check_selected_source_update(args)
 
 
 from hermes_cli.update_receipt import update_receipt_scope
