@@ -4,14 +4,25 @@ JSON-safe coercion, secret-key redaction, size caps, and the ``api_request_error
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
 import json
+import logging
 import os
 import re
 import time
 from contextlib import suppress
-from types import SimpleNamespace
+from types import SimpleNamespace, TracebackType
 from typing import Any, Optional
 
 from agent.usage_pricing import normalize_usage
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_hook_error(exc: Exception, message: str) -> RuntimeError:
+    # Keep the call site only: exception text and downstream source lines can contain credentials.
+    frame = exc.__traceback__
+    call_site = TracebackType(None, frame.tb_frame, frame.tb_lasti, frame.tb_lineno) if frame else None
+    return RuntimeError(message).with_traceback(call_site)
+
 
 _SENSITIVE_HOOK_KEYS = {
     "apikey", "authorization", "proxyauthorization", "cookie", "cookies", "setcookie",
@@ -53,7 +64,8 @@ class ApiRequestHooksMixin:
             return {}
         try:
             snapshot = lookup(entry_id, api_key_hint=getattr(self, "api_key", None))
-        except Exception:
+        except Exception as exc:
+            logger.debug("Request credential identity unavailable", exc_info=_safe_hook_error(exc, "credential lookup failed"))
             return {}
         if not isinstance(snapshot, dict):
             return {}
@@ -111,7 +123,8 @@ class ApiRequestHooksMixin:
             from agent.redact import redact_sensitive_text
             safe = redact_sensitive_text(value, force=True, redact_url_credentials=True)
             return _AUTH_SCHEME_VALUE_RE.sub(r"\1 <redacted>", safe)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Request hook redaction failed", exc_info=_safe_hook_error(exc, "redaction failed"))
             return "<redaction failed>"
 
     @classmethod
