@@ -255,16 +255,26 @@ def _configured_features_missing_deps() -> list[tuple[str, str, str]]:
 
     PM preserves recorded extras atomically, but configuration can reference an
     unselected SDK. Never call this in the updater's stale import graph (#10651).
-    Rows are ``(label, hint, candidate extra)``: a platform's SDK is the extra named after it.
+    Rows are ``(label, hint, candidate extra)``: a platform's SDK is the extra named after it, or
+    one row per unavailable extra its ``extra_names_fn`` names for the platform's loaded config
+    (Matrix adds ``matrix-e2ee`` when that config, the one its adapter connects with, turns E2EE on).
     """
     missing: list[tuple[str, str, str]] = []
     try:
         from gateway.config import load_gateway_config
         from gateway.platform_registry import platform_registry
+        from pm.extras import available, install_hint
 
-        for platform in load_gateway_config().get_connected_platforms():
+        config = load_gateway_config()
+        for platform in config.get_connected_platforms():
             entry = platform_registry.get(platform.value)
-            if entry is not None and not entry.check_fn():
+            if entry is None:
+                continue
+            if entry.extra_names_fn is not None:
+                # Each row names the extra it is for: [matrix-e2ee] missing is not fixed by [matrix].
+                missing.extend((entry.label, install_hint(name), name)
+                               for name in entry.extra_names_fn(config.platforms[platform]) if not available(name))
+            elif not entry.check_fn():
                 missing.append((entry.label, entry.install_hint or "Run `hermes setup` to install support.",
                                 entry.name))
     except Exception as exc:
@@ -309,7 +319,7 @@ def _install_configured_features_missing_deps(project_root: Path) -> None:
             missing = [row for row in missing if row[2].replace("_", "-") not in installed]
     if missing:
         print("  ⚠ Configured features whose dependencies are still missing — the gateway will fail to load them on restart:")
-        for feature, hint, _extra in missing:
+        for feature, hint in dict.fromkeys((feature, hint) for feature, hint, _extra in missing):
             print(f"    - {feature}: {hint}")
 
 
@@ -381,3 +391,25 @@ def _configured_source_update_branch() -> str | None:
     if result.returncode:
         raise ValueError(invalid)
     return branch
+
+
+def _handle_source_update_check(args, resolve_branch) -> bool:
+    """Select the profile's default source branch without writing the install's channel."""
+    if getattr(args, "branch", None) is None and getattr(args, "channel", None) is None:
+        try:
+            args.branch = _configured_source_update_branch()
+        except ValueError as exc:
+            print(f"✗ {exc} No update was applied.")
+            sys.exit(2)
+    if not getattr(args, "check", False):
+        return False
+
+    branch = resolve_branch(args)
+    from hermes_cli.update_cmd import _cmd_update_check
+
+    _cmd_update_check(
+        branch=branch,
+        branch_explicit=bool(getattr(args, "branch", None)),
+        **({"channel": args.channel} if getattr(args, "channel", None) else {}),
+    )
+    return True
