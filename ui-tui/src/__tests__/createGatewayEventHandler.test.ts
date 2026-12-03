@@ -354,7 +354,7 @@ describe('createGatewayEventHandler', () => {
     const { confirm } = getOverlayState()
 
     confirm!.onConfirm()
-    expect(ctx.submission.submitRef.current).toHaveBeenCalledWith('/topup')
+    expect(ctx.submission.submitRef.current).toHaveBeenCalledWith('/billing topup')
   })
 
   it('deep-links a third-party provider billing page from the confirm dialog', () => {
@@ -1302,10 +1302,9 @@ describe('createGatewayEventHandler', () => {
   })
 
   it('on gateway.ready with auto_resume on and a recent session, resumes it', async () => {
-    const appended: Msg[] = []
     const newSession = vi.fn()
     const resumeById = vi.fn()
-    const ctx = buildCtx(appended)
+    const ctx = buildCtx([])
 
     ctx.session.newSession = newSession
     ctx.session.resumeById = resumeById
@@ -1314,16 +1313,13 @@ describe('createGatewayEventHandler', () => {
       if (method === 'config.get') {
         return { config: { display: { tui_auto_resume_recent: true } } }
       }
-
       if (method === 'session.most_recent') {
         return { session_id: 'sess-most-recent' }
       }
-
       return null
     })
 
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
-
     await vi.waitFor(() => expect(resumeById).toHaveBeenCalledWith('sess-most-recent'))
     expect(ctx.gateway.rpc).toHaveBeenCalledWith('session.most_recent', {
       current_session_id: null,

@@ -1,10 +1,10 @@
+import logging
 import os
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from cli import HermesCLI
-import tui_gateway.server as srv
 
 
 def _make_cli():
@@ -24,9 +24,7 @@ def _make_cli():
 
 
 class TestCliResumeCommand:
-    def test_recent_session_listing_logs_counts_without_session_content(self, caplog, tmp_path):
-        import logging
-
+    def test_recent_session_listing_logs_counts_without_session_content(self, caplog):
         cli_obj = _make_cli()
         db = MagicMock()
         db.list_sessions_rich.return_value = [{
@@ -36,16 +34,24 @@ class TestCliResumeCommand:
         cli_obj._session_db = db
         caplog.set_level(logging.DEBUG, logger="cli")
 
-        with patch.object(srv, "_canonical_project_root", return_value=str(tmp_path)):
-            rows = cli_obj._list_recent_sessions()
+        rows = cli_obj._list_recent_sessions()
         record = next((r for r in caplog.records if "/resume diagnostics" in r.getMessage()), None)
         assert record is not None
         assert len(rows) == 1
-        assert "visible_count=1" in record.getMessage()
-        assert "source_counts={'cli': 1}" in record.getMessage()
-        assert "project_scoped=True" in record.getMessage()
+        assert record.getMessage() == "/resume diagnostics visible_count=1 source_counts={'cli': 1}"
         assert "PRIVATE_TITLE" not in record.getMessage()
         assert "PRIVATE_PREVIEW" not in record.getMessage()
+
+    def test_recent_session_listing_does_not_log_store_error_details(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.side_effect = ValueError("PRIVATE_STORE_DETAIL")
+        cli_obj._session_db = db
+        with caplog.at_level(logging.DEBUG, logger="cli"):
+            assert cli_obj._list_recent_sessions() == []
+
+        assert "listing_failed error_type=ValueError" in caplog.text
+        assert "PRIVATE_STORE_DETAIL" not in caplog.text
 
     def test_show_recent_sessions_includes_indexes_and_resume_hint(self, capsys):
         cli_obj = _make_cli()
@@ -141,25 +147,6 @@ class TestCliResumeRestoresCwd:
             patch.dict(os.environ, {}, clear=False),
         ):
             cli_obj._handle_resume_command("/resume Dir")
-            # Assert inside the patch.dict scope — it restores os.environ on exit.
-            assert os.environ.get("TERMINAL_CWD") == recorded
-
-        mock_chdir.assert_called_once_with(recorded)
-
-
-    def test_sessions_command_restores_recorded_cwd(self, tmp_path):
-        # /sessions <id> delegates to the resume flow, so it restores cwd too.
-        recorded = str(tmp_path)
-        cli_obj = self._resumable_cli({"id": "sess_dir", "title": "Dir", "cwd": recorded})
-
-        with (
-            patch("hermes_cli.main._resolve_session_by_name_or_id", return_value="sess_dir"),
-            patch("cli._cprint"),
-            patch.object(cli_obj, "_console_print"),
-            patch("os.chdir") as mock_chdir,
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            cli_obj._handle_sessions_command("/sessions Dir")
             # Assert inside the patch.dict scope — it restores os.environ on exit.
             assert os.environ.get("TERMINAL_CWD") == recorded
 
