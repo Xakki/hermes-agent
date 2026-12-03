@@ -57,7 +57,7 @@ describe('createSlashHandler', () => {
     const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume')).toBe(true)
-    expect(getOverlayState().sessions).toBe(true)
+    expect(getOverlayState().sessions).toBe('resume')
   })
 
   it('resumes a prior session by id when /resume has an argument', () => {
@@ -73,7 +73,7 @@ describe('createSlashHandler', () => {
     const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume')).toBe(true)
-    expect(getOverlayState().sessions).toBe(true)
+    expect(getOverlayState().sessions).toBe('resume')
     expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
     expect(gatewayWork(ctx)).toEqual([])
   })
