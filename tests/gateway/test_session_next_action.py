@@ -79,19 +79,27 @@ def test_profile_menu_only_admits_the_selected_text_once(owner, monkeypatch):
 def test_refused_selection_never_runs_an_action(owner, invalid):
     conn, ref, live, handle, clock = owner
     card = issue(owner)
-    reason = 'stale_generation'
-    if invalid in {'exact_deadline', 'late'}:
-        clock.now = live.next_action_offer.deadline + (1 if invalid == 'late' else 0)
-    elif invalid == 'new_revision':
+
+    def bump_revision():
         handle.revision += 1
-    elif invalid == 'foreign_offer':
-        card = {**card, 'id': 'belongs-to-another-session'}
-    elif invalid == 'wrong_owner':
-        reason = 'permission_denied'
+
+    def replace_owner():
         conn.actor = SessionActor('other', ref.profile_id, conn.actor.capabilities, 'second-viewer')
-    else:
-        reason = 'permission_denied'
-        conn.subscriptions.clear()
+
+    def replace_offer_id():
+        nonlocal card
+        card = {**card, 'id': 'belongs-to-another-session'}
+
+    arrange = {
+        'exact_deadline': lambda: setattr(clock, 'now', live.next_action_offer.deadline),
+        'late': lambda: setattr(clock, 'now', live.next_action_offer.deadline + 1),
+        'new_revision': bump_revision,
+        'foreign_offer': replace_offer_id,
+        'wrong_owner': replace_owner,
+        'detached': conn.subscriptions.clear,
+    }
+    arrange[invalid]()
+    reason = 'permission_denied' if invalid in {'wrong_owner', 'detached'} else 'stale_generation'
     with pytest.raises(AuthorityRefusal, match=reason):
         choose(owner, card, 'continue')
     conn.authority._submit.assert_not_awaited()

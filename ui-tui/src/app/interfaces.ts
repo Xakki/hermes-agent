@@ -22,6 +22,7 @@ import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq, DetailsMode, Msg, PanelSection, SecretReq, SectionVisibility, SlashCatalog, SudoReq, VaultCodeReq, VaultSaveLoginReq, VaultUnlockReq } from '../types.js'
 
 import type { RewindSubmission } from './backtrackStore.js'
+import type { NextActionCard } from './nextAction.js'
 import type { SubmissionDestination } from './submissionDestination.js'
 
 export interface StateSetter<T> {
@@ -146,7 +147,7 @@ export interface BillingOverlayCtx {
   /**
    * Re-fetch billing state (`billing.state`) — used by the add-card path's
    * "I've added it — check again" so a card saved on the portal appears without
-   * re-running /topup. Resolves null on failure (caller keeps the old state).
+   * re-running /billing topup. Resolves null on failure (caller keeps the old state).
    */
   refreshState: () => Promise<BillingStateResponse | null>
   /** Emit a transcript system line. */
@@ -293,7 +294,7 @@ export interface OverlayState {
   widget: ActiveWidget | null
   journey: boolean
   modelPicker: boolean | { refresh?: boolean }
-  nextAction: import('./nextAction.js').NextActionCard | null
+  nextAction: NextActionCard | null
   pager: null | PagerState
   petPicker: boolean
   pluginsHub: boolean
@@ -359,7 +360,7 @@ export interface UiState {
   destructiveSlashConfirm: boolean
   detailsMode: DetailsMode
   detailsModeCommandOverride: boolean
-  // Focus view (/focus) — display-only reduced-output mode. Drives the
+  // Focus view (/verbose focus) — display-only reduced-output mode. Drives the
   // persistent `◉ focus` status-bar badge; never affects request payloads.
   focusView: boolean
   info: null | SessionInfo

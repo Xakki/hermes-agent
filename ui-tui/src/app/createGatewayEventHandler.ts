@@ -17,7 +17,7 @@ import type { UsageLimit } from '@hermes/shared/plan-usage'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
-import { usageFromTick } from '../domain/usage.js'
+import { mergeUsage, usageFromTick } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
@@ -44,12 +44,12 @@ import {
 import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
+import { closeNextAction, handleNextActionEvent } from './nextAction.js'
 import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
 import { forgetServerRequest } from './serverRequestStore.js'
-import { closeNextAction, showNextAction } from './nextAction.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
   mutateCanonicalSession,
@@ -109,10 +109,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
     return prev
   }
 
-  const merged: Usage = { ...prev, ...patch }
+  // A complete payload drops the plan gauge / cache end it no longer carries (`mergeUsage`).
+  const merged = mergeUsage(prev, patch) as Usage
 
   return usageChanged(prev, merged) ? merged : prev
 }
+
+// Events whose payload text is printed as one system line in the transcript.
+// review.summary: the self-improvement background review's persistent summary
+// of what it saved to memory/skills, so it never gets lost to a transient
+// status flash (Python-side already formats it as "💾 Self-improvement
+// review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
+// turn); the terminal shows its text.
+const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -566,10 +575,10 @@ function handleErrorEvent(
     return
   }
 
-  turnController.recordError()
-  flashPet('failed')
-
   const message = String(payload?.message || t('gatewayMsg.error.unknown'))
+
+  turnController.recordError(message)
+  flashPet('failed')
 
   turnController.pushActivity(message, 'error')
 
@@ -591,7 +600,7 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   const usage = usageFromTick(payload) // canonical: the owner's counters at the top level
 
   if (usage) {
-    patchUiState(state => ({ ...state, usage: { ...state.usage, ...usage } }))
+    patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, usage as Partial<Usage>) }))
   }
 }
 
@@ -698,7 +707,8 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     info,
     status: state.status === t('session.status.startingAgent') ? 'ready' : state.status,
     storedSid,
-    usage: info.usage ? mergeUsageStable(state.usage, info.usage) : state.usage
+    // Only a frame that carries usage applies it: `info` also holds the previous snapshot's (stale) one.
+    usage: incoming.usage ? mergeUsageStable(state.usage, incoming.usage) : state.usage
   }))
 
   setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
@@ -734,7 +744,7 @@ function confirmBillingWall(
       detail: copy.detail,
       onConfirm: () => {
         if (block.is_nous) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
         } else if (block.billing_url) {
           openExternalUrl(block.billing_url)
         } else {
@@ -761,7 +771,7 @@ function confirmUsageLimit(usageLimit: UsageLimit, ctx: GatewayEventHandlerConte
       detail: dialog.detail,
       onConfirm: () => {
         if (!dialog.switchValue) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
 
           return
         }
@@ -1182,12 +1192,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
   }
 
   // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: string | null) =>
+    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog) || handleNextActionEvent(ev, sid, rpc, sys)
 
   return (ev: AnyGatewayEvent) => {
     const sid = getUiState().sid
-
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
       return
     }
@@ -1199,7 +1208,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 
@@ -1207,20 +1216,17 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
+    if (SYSTEM_LINE_EVENTS.has(ev.type)) {
+      const text = String((ev.payload as { text?: unknown } | undefined)?.text ?? '').trim()
+
+      if (text) {
+        sys(text)
+      }
+
+      return
+    }
+
     switch (ev.type) {
-      case 'interaction.next_action':
-        if (sid && ev.session_id === sid && ev.payload) {
-          showNextAction(sid, ev.payload, rpc, sys)
-        }
-
-        return
-
-      case 'interaction.next_action_closed':
-        if (sid && ev.session_id === sid && ev.payload) {
-          closeNextAction(ev.payload.id)
-        }
-
-        return
       case 'connection.request':
         if (ev.payload) {
           applyConnectionRequest(ev.payload)
@@ -1692,20 +1698,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         sys(`[btw${ev.payload.question ? ` "${ev.payload.question}"` : ''}] ${ev.payload.text}`)
 
         return
-      case 'review.summary': {
-        // Self-improvement background review emitted a persistent summary
-        // of what it saved to memory/skills. Surface it as a system line
-        // in the transcript so it never gets lost to a transient status
-        // flash. Python-side already formats it as "💾 Self-improvement
-        // review: …".
-        const text = String(ev.payload?.text ?? '').trim()
-
-        if (text) {
-          sys(text)
-        }
-
-        return
-      }
 
       case 'subagent.spawn_requested':
         // Child built but not yet running (waiting on ThreadPoolExecutor slot).

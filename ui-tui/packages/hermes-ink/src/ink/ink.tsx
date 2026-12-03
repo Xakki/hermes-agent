@@ -440,20 +440,16 @@ export default class Ink {
       null,
       'id',
       noop,
-      // onUncaughtError
+      // onUncaughtError, onCaughtError, onRecoverableError
       noop,
-      // onCaughtError
       noop,
-      // onRecoverableError
       noop // onDefaultTransitionIndicator
     )
 
     if (process.env.NODE_ENV === 'development') {
       reconciler.injectIntoDevTools({
         bundleType: 0,
-        // Reporting React DOM's version, not Ink's
-        // See https://github.com/facebook/react/issues/16666#issuecomment-532639905
-        version: '16.13.1',
+        version: '16.13.1', // React DOM's version, not Ink's (facebook/react#16666).
         rendererPackageName: 'ink'
       })
     }

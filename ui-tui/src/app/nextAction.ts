@@ -1,4 +1,5 @@
 import type { NextActionOfferPayload, NextActionRespondResult } from '@hermes/shared/gateway-events'
+import type { AnyGatewayEvent } from '@hermes/shared/gateway-types'
 
 import type { GatewayRpc } from './interfaces.js'
 import { $overlayState, patchOverlayState } from './overlayStore.js'
@@ -15,6 +16,22 @@ export function closeNextAction(id?: string) {
   if (card && (id === undefined || card.id === id)) {
     patchOverlayState({ nextAction: null })
   }
+}
+
+export function handleNextActionEvent(ev: AnyGatewayEvent, sid: string | null, rpc: GatewayRpc, sys: (text: string) => void): boolean {
+  if (ev.type !== 'interaction.next_action' && ev.type !== 'interaction.next_action_closed') {
+    return false
+  }
+
+  if (sid && ev.session_id === sid && ev.payload) {
+    if (ev.type === 'interaction.next_action') {
+      showNextAction(sid, ev.payload, rpc, sys)
+    } else {
+      closeNextAction(ev.payload.id)
+    }
+  }
+
+  return true
 }
 
 export function showNextAction(sid: string, offer: NextActionOfferPayload, rpc: GatewayRpc, sys: (text: string) => void) {
