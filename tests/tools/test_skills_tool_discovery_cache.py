@@ -14,6 +14,7 @@ import time
 import pytest
 
 import tools.skills_tool as st
+from agent import skill_utils
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +90,7 @@ def test_command_scan_reuses_catalog_metadata(tmp_path, monkeypatch, prefix):
         return original_read(path, *args, **kwargs)
 
     with patch.object(Path, "read_text", observe_read), patch.object(
-        st, "_parse_frontmatter", wraps=st._parse_frontmatter
+        skill_utils, "parse_frontmatter", wraps=skill_utils.parse_frontmatter
     ) as parse:
         commands = sc.scan_skill_commands()
         assert commands["/reuse"]["description"] == "Original description."
@@ -116,7 +117,7 @@ def test_metadata_views_preserve_bounded_and_full_parsing(tmp_path, content, ful
     st.clear_skills_cache()
     decoded = skill.read_text(encoding="utf-8-sig")
     for full in (full_first, not full_first):
-        expected, body = st._parse_frontmatter(decoded if full else decoded[:4000])
+        expected, body = skill_utils.parse_frontmatter(decoded if full else decoded[:4000])
         fallback = next((line.strip() for line in body.strip().split("\n")
                          if line.strip() and not line.strip().startswith("#")), "")
         actual, actual_fallback = read_skill_metadata(skill, full=full)
@@ -145,7 +146,7 @@ def test_raw_metadata_survives_scope_views_but_not_changes_or_reload(tmp_path, m
 
     skill = _write_skill(tmp_path, "cat", "shared") / "SKILL.md"
     st.clear_skills_cache()
-    with patch.object(st, "_parse_frontmatter", wraps=st._parse_frontmatter) as parse:
+    with patch.object(skill_utils, "parse_frontmatter", wraps=skill_utils.parse_frontmatter) as parse:
         first = st._skill_catalog()
         assert first[0]["name"] == "shared"
         first[0]["description"] = "caller mutation"
@@ -177,7 +178,7 @@ def test_metadata_failure_recovers_and_retention_is_bounded(tmp_path, monkeypatc
     with patch.object(Path, "read_text", side_effect=OSError("fixture read failed")):
         with pytest.raises(OSError, match="fixture read failed"):
             metadata.read_skill_metadata(skills[0])
-    with patch.object(st, "_parse_frontmatter", wraps=st._parse_frontmatter) as parse:
+    with patch.object(skill_utils, "parse_frontmatter", wraps=skill_utils.parse_frontmatter) as parse:
         for skill in skills:
             assert metadata.read_skill_metadata(skill)[0]["name"] == skill.parent.name
         assert len(metadata._metadata) == 2

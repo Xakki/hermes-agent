@@ -11,6 +11,8 @@ from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 
+from agent import skill_utils
+from tools.skills_tool_plugin import _read_skill_text
 from utils import file_signature
 
 _MAX_METADATA_FILES = 2048
@@ -34,11 +36,9 @@ def _fallback(body: str, limit: int) -> str:
 
 
 def _read_views(path: Path, full: bool) -> dict:
-    from tools import skills_tool as st
-
-    content = path.read_text(encoding="utf-8-sig") if full else st._read_skill_text(path)
+    content = path.read_text(encoding="utf-8-sig") if full else _read_skill_text(path)
     prefix = content[:4000]
-    parsed, body = st._parse_frontmatter(content if full else prefix)
+    parsed, body = skill_utils.parse_frontmatter(content if full else prefix)
     views = {full: (parsed, _fallback(body, 80 if full else 1025))}
     # Replacement decoding is not strict decoding, even if the bad byte is in the body.
     # Conservatively re-read literal replacement characters too. Long/unclosed headers
