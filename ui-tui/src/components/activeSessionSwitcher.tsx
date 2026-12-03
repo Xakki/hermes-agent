@@ -326,6 +326,86 @@ const resolveResumeSelector = async (gw: GatewayClient, sessionId: string | null
 
 const resumeColumnsPerLine = (width: number) => (width >= 90 ? 6 : width >= 62 ? 3 : width >= 38 ? 2 : 1)
 
+function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
+  const { stdout } = useStdout()
+  const columns = stdout?.columns ?? 80
+  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns - 6))
+  const terminalWidth = columns - 2
+  const width = clampOverlayWidth(preferredWidth, resumePicker ? Math.min(maxWidth ?? terminalWidth, terminalWidth) : maxWidth)
+  const linesPerRow = 1 + 6 / resumeColumnsPerLine(width)
+
+  return {
+    promptColumns: Math.max(resumePicker ? 1 : 20, width - 11),
+    visible: resumePicker ? Math.max(1, Math.min(VISIBLE, Math.floor(((stdout?.rows ?? 30) - 11) / linesPerRow))) : VISIBLE,
+    width
+  }
+}
+
+function fetchPickerFeeds(gw: GatewayClient, sessionId: string | null, includeHistory: boolean, pickerFields: boolean, selector: ResumeSelector | null) {
+  const listParams = { limit: 200, ...(pickerFields ? { picker: true } : {}), ...selector }
+  const canonicalList = gw.isCanonical
+    ? gw.request<{ scope?: string; sessions?: (SessionListRow & ResumeMetadata & { running?: boolean })[] }>('session.list', listParams)
+    : null
+
+  // A failed history query must not wipe the independent live feed.
+  return Promise.allSettled([
+    canonicalList
+      ? canonicalList.then(value => ({
+          sessions: value.sessions?.map(row => ({
+            ...row,
+            current: row.id === sessionId,
+            status: row.running ? ('working' as const) : ('idle' as const)
+          }))
+        }))
+      : gw.request<SessionActiveListResponse>('session.active_list', { current_session_id: sessionId }),
+    includeHistory
+      ? gw.request<SessionListResult>('session.list', { ...listParams, ...(canonicalList ? { scope: 'stored' } : {}) })
+      : Promise.resolve(null)
+  ])
+}
+
+function readPickerHistory(result: PromiseSettledResult<SessionListResult | null>) {
+  if (result.status === 'rejected') {
+    return { error: messages().pickers.session.errors.couldNotLoadResumable, rows: null }
+  }
+
+  const history = asRpcResult<SessionListResult>(result.value)
+
+  return history
+    ? { error: '', rows: history.sessions ?? [] }
+    : { error: messages().pickers.common.invalidResponse('session.list'), rows: null }
+}
+
+function sameResumeScope(a: ResumeSelector | null, b: ResumeSelector | null): boolean {
+  return a?.workspace === b?.workspace && a?.workspace_cwd === b?.workspace_cwd
+}
+
+function pickerPollBlocked(resumePicker: boolean, includeHistory: boolean, busy: boolean, filterActive: boolean, selector: ResumeSelector | null) {
+  return resumePicker && !includeHistory && (busy || (filterActive && !selector))
+}
+
+function workspaceFilterUnavailable(filterActive: boolean, selector: ResumeSelector | null, supported: boolean) {
+  return filterActive && (!selector || !supported)
+}
+
+function readPickerLive(result: PromiseSettledResult<SessionActiveListResponse>) {
+  const live = result.status === 'fulfilled' ? asRpcResult<SessionActiveListResponse>(result.value) : null
+
+  return live ? live.sessions ?? [] : null
+}
+
+function sessionStatusColor(t: Theme, status: string) {
+  return status === 'working' ? t.color.ok : status === 'waiting' ? t.color.label : t.color.muted
+}
+
+function pickerNavigation(key: { downArrow: boolean; upArrow: boolean }, index: number, total: number) {
+  if (key.upArrow && index > 0) {
+    return (prev: number) => Math.max(0, prev - 1)
+  }
+
+  return key.downArrow && index < total - 1 ? (prev: number) => Math.min(total - 1, prev + 1) : null
+}
+
 function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: number; color: string }) {
   const S = useT().pickers.session
   const labels = S.resumeWorkspace
@@ -351,6 +431,123 @@ function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: 
       ))}
     </Box>
   ))
+}
+
+interface PickerHeaderProps {
+  error: string
+  filterActive: boolean
+  filterUnavailable: boolean
+  histCount: number
+  liveCount: number
+  loading: boolean
+  resumePicker: boolean
+  t: Theme
+  width: number
+}
+
+function PickerHeader(props: PickerHeaderProps) {
+  const { error, filterActive, filterUnavailable, histCount, liveCount, loading, resumePicker, t, width } = props
+  const { common, session } = useT().pickers
+  const label = filterActive ? (filterUnavailable ? session.resumeWorkspace.unavailable : session.resumeWorkspace.on) : session.resumeWorkspace.off
+
+  return (
+    <>
+      <Text bold color={t.color.accent}>{session.title}</Text>
+      <Text color={t.color.muted}>{sessionsCountLabel(liveCount, histCount)}</Text>
+      {resumePicker && (
+        <Text color={t.color.muted}>
+          <Text color={t.color.accent}>Ctrl+T</Text>{width < 42 ? '\n' : ' · '}{label}
+        </Text>
+      )}
+      {resumePicker && loading && <Text color={t.color.muted}>{session.loading}</Text>}
+      {error && <Text color={t.color.label}>{common.error(error)}</Text>}
+    </>
+  )
+}
+
+type RowClick = (event: { stopImmediatePropagation?: () => void }) => void
+
+interface DraftRowProps {
+  draft: string
+  model: string
+  onClick: RowClick
+  resumePicker: boolean
+  selected: boolean
+  t: Theme
+}
+
+function DraftRow({ draft, model, onClick, resumePicker, selected, t }: DraftRowProps) {
+  const S = useT().pickers.session
+  const style = selected ? selectedSessionRowStyle(t) : null
+  const color = style?.color
+  const arrow = selected ? '▸ ' : '  '
+  const title = draftTitleFromPrompt(draft) || S.row.startNew
+
+  if (resumePicker) {
+    return (
+      <Box backgroundColor={style?.backgroundColor} onClick={onClick} width="100%">
+        <Text color={color ?? t.color.label} wrap="truncate-end">{arrow}{S.newRowMarker} {title}</Text>
+      </Box>
+    )
+  }
+
+  const markerColor = newSessionMarkerColor(t, selected)
+
+  return (
+    <Box backgroundColor={style?.backgroundColor} flexDirection="row" onClick={onClick} width="100%">
+      <Text bold={selected} color={color ?? t.color.muted}>{arrow}</Text>
+      <Box {...fixedSessionColumnStyle()} width={5}>
+        <Text bold={selected} color={markerColor}>{'+'.padStart(2)}</Text>
+      </Box>
+      <Box {...fixedSessionColumnStyle()} width={11}>
+        <Text bold={selected} color={markerColor} wrap="truncate-end">{S.row.new}</Text>
+      </Box>
+      <Box {...fixedSessionColumnStyle()} width={11}>
+        <Text color={color ?? t.color.muted} wrap="truncate-end">{S.row.draft}</Text>
+      </Box>
+      <Box {...fixedSessionColumnStyle()} width={18}>
+        <Text color={color ?? t.color.muted} wrap="truncate-end">{draftModelDisplayLabel(model)}</Text>
+      </Box>
+      <Box flexGrow={1} flexShrink={1} minWidth={0}>
+        <Text bold={selected} color={color ?? t.color.muted} wrap="truncate-end">{title}</Text>
+      </Box>
+    </Box>
+  )
+}
+
+interface ResumeRowProps {
+  closing: boolean
+  current: boolean
+  deleting: boolean
+  index: number
+  kind: SessionRowKind
+  onClick: RowClick
+  pendingDelete: boolean
+  row: ResumeMetadata & { title?: string | null; preview?: string | null; status?: string }
+  selected: boolean
+  t: Theme
+  width: number
+}
+
+function ResumeRow(props: ResumeRowProps) {
+  const { closing, current, deleting, index, kind, onClick, pendingDelete, row, selected, t, width } = props
+  const S = useT().pickers.session
+  const style = selected ? selectedSessionRowStyle(t) : null
+  const title = pendingDelete ? S.row.pressDAgain
+    : deleting && selected ? S.row.deleting
+      : closing ? S.row.closing : row.title || row.preview || S.row.untitled
+  const color = style?.color ?? t.color.muted
+  const status = kind === 'live' ? (row.status ?? 'idle') : null
+
+  return (
+    <Box backgroundColor={style?.backgroundColor} flexDirection="column" onClick={onClick} width="100%">
+      <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-end">
+        {selected ? '▸ ' : '  '}{index}. {status && `${STATUS_GLYPH[status] ?? '·'} `}{title}
+        {current ? ` (${S.row.current})` : ''}
+      </Text>
+      <ResumeRowMetadata color={color} row={row} width={width} />
+    </Box>
+  )
 }
 
 export function ActiveSessionSwitcher({
@@ -404,19 +601,7 @@ export function ActiveSessionSwitcher({
   // than keeping a now-stale flat index.
   const itemsRef = useRef<SessionActiveItem[]>([])
   const historyDisplayRef = useRef<SessionListRow[]>([])
-  const { stdout } = useStdout()
-  // Optional maxWidth lets grid layouts hand the switcher its cell budget.
-  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, (stdout?.columns ?? 80) - 6))
-  const terminalWidth = (stdout?.columns ?? 80) - 2
-  const width = clampOverlayWidth(
-    preferredWidth,
-    resumePicker ? Math.min(maxWidth ?? terminalWidth, terminalWidth) : maxWidth
-  )
-  const promptColumns = Math.max(resumePicker ? 1 : 20, width - 11)
-  const linesPerRow = 1 + 6 / resumeColumnsPerLine(width)
-  const visible = resumePicker
-    ? Math.max(1, Math.min(VISIBLE, Math.floor(((stdout?.rows ?? 30) - 11) / linesPerRow)))
-    : VISIBLE
+  const { promptColumns, visible, width } = usePickerLayout(maxWidth, resumePicker)
 
   const clearRows = useCallback(() => {
     rawHistoryRef.current = []
@@ -425,6 +610,15 @@ export function ActiveSessionSwitcher({
     setHistory([])
     setSel(0)
   }, [])
+
+  const applySelector = useCallback((selector: ResumeSelector | null) => {
+    if (!sameResumeScope(selector, scopeRef.current)) {
+      clearRows()
+    }
+
+    scopeRef.current = selector
+    setFilterUnavailable(!selector)
+  }, [clearRows])
 
   // Rows are [new][live…][history…]: the "+ new" row is pinned first (index 0,
   // always rendered) and the live+history list is windowed below it. `total`
@@ -442,7 +636,7 @@ export function ActiveSessionSwitcher({
     async (quiet = false, includeHistory = true) => {
       // A timer from the previous mode can fire before its effect is cleaned up.
       if (scopeEpoch !== scopeEpochRef.current ||
-          (resumePicker && !includeHistory && (requestRef.current.busy || (filterActive && !scopeRef.current)))) {
+          pickerPollBlocked(resumePicker, includeHistory, requestRef.current.busy, filterActive, scopeRef.current)) {
         return []
       }
 
@@ -468,18 +662,10 @@ export function ActiveSessionSwitcher({
             return []
           }
 
-          if (
-            selector?.workspace !== scopeRef.current?.workspace ||
-            selector?.workspace_cwd !== scopeRef.current?.workspace_cwd
-          ) {
-            clearRows()
-          }
-
-          scopeRef.current = selector
-          setFilterUnavailable(!selector)
+          applySelector(selector)
         }
 
-        if (filterActive && (!selector || !gw.sessionListWorkspaceCwd)) {
+        if (workspaceFilterUnavailable(filterActive, selector, gw.sessionListWorkspaceCwd)) {
           scopeRef.current = null
           clearRows()
           setFilterUnavailable(true)
@@ -489,46 +675,20 @@ export function ActiveSessionSwitcher({
           return []
         }
 
-        const listParams = { limit: 200, ...(pickerFields ? { picker: true } : {}), ...selector }
-        // Fetch independently (allSettled) so a failing session.list can't
-        // wipe the live-session list: live sessions still render and the
-        // resumable history degrades on its own.
-        const canonicalList = gw.isCanonical
-          ? gw.request<{ scope?: string; sessions?: (SessionListRow & ResumeMetadata & { running?: boolean })[] }>('session.list', listParams)
-          : null
-
-        const [liveRes, histRes] = await Promise.allSettled([
-          canonicalList
-            ? canonicalList.then(value => ({
-                sessions: value.sessions?.map(row => ({
-                  ...row,
-                  current: row.id === currentSessionId,
-                  status: row.running ? ('working' as const) : ('idle' as const)
-                }))
-              }))
-            : gw.request<SessionActiveListResponse>('session.active_list', { current_session_id: currentSessionId }),
-          includeHistory
-            ? gw.request<SessionListResult>('session.list', {
-                ...listParams,
-                ...(canonicalList ? { scope: 'stored' } : {})
-              })
-            : Promise.resolve(null)
-        ])
+        const [liveRes, histRes] = await fetchPickerFeeds(gw, currentSessionId, includeHistory, pickerFields, selector)
 
         if (stale()) {
           return []
         }
 
-        const r = liveRes.status === 'fulfilled' ? asRpcResult<SessionActiveListResponse>(liveRes.value) : null
+        const next = readPickerLive(liveRes)
 
-        if (!r) {
+        if (!next) {
           setErr(messages().pickers.common.invalidResponse('session.active_list'))
           setLoading(false)
 
           return []
         }
-
-        const next = r.sessions ?? []
 
         // Surface a garbled/failed session.list rather than silently blanking
         // the resumable section; keep the last good raw history so a transient
@@ -536,17 +696,9 @@ export function ActiveSessionSwitcher({
         let histError = ''
 
         if (includeHistory) {
-          if (histRes.status === 'fulfilled') {
-            const parsedHist = asRpcResult<SessionListResult>(histRes.value)
-
-            if (parsedHist) {
-              rawHistoryRef.current = parsedHist.sessions ?? []
-            } else {
-              histError = messages().pickers.common.invalidResponse('session.list')
-            }
-          } else {
-            histError = messages().pickers.session.errors.couldNotLoadResumable
-          }
+          const result = readPickerHistory(histRes)
+          rawHistoryRef.current = result.rows ?? rawHistoryRef.current
+          histError = result.error
         }
 
         const hist = resumableHistory(rawHistoryRef.current, next)
@@ -604,7 +756,7 @@ export function ActiveSessionSwitcher({
         }
       }
     },
-    [clearRows, currentSessionId, filterActive, gw, pickerFields, resumePicker, scopeEpoch, workspaceSupported]
+    [applySelector, clearRows, currentSessionId, filterActive, gw, pickerFields, resumePicker, scopeEpoch, workspaceSupported]
   )
 
   useEffect(() => {
@@ -827,12 +979,10 @@ export function ActiveSessionSwitcher({
       return
     }
 
-    if (key.upArrow && sel > 0) {
-      return setSel(s => Math.max(0, s - 1))
-    }
+    const move = pickerNavigation(key, sel, total)
 
-    if (key.downArrow && sel < total - 1) {
-      return setSel(s => Math.min(total - 1, s + 1))
+    if (move) {
+      return setSel(move)
     }
 
     if (key.return) {
@@ -881,71 +1031,11 @@ export function ActiveSessionSwitcher({
   const visibleCount = Math.max(0, Math.min(visible, listLen - offset))
   const visibleRows = Array.from({ length: visibleCount }, (_, k) => offset + k + 1)
 
-  const newSelectedRow = sel === 0
-  const newRowStyle = newSelectedRow ? selectedSessionRowStyle(t) : null
-  const newRowTextColor = newRowStyle?.color
-  const newRowMarkerColor = newSessionMarkerColor(t, newSelectedRow)
-  const promptTitle = draftTitleFromPrompt(draft) || S.row.startNew
-
   return (
     <Box flexDirection="column" width={width}>
-      <Text bold color={t.color.accent}>
-        {S.title}
-      </Text>
-      <Text color={t.color.muted}>{sessionsCountLabel(items.length, history.length)}</Text>
-
-      {resumePicker && (
-        <Text color={t.color.muted}>
-          <Text color={t.color.accent}>Ctrl+T</Text>{width < 42 ? '\n' : ' · '}
-          {filterActive ? (filterUnavailable ? S.resumeWorkspace.unavailable : S.resumeWorkspace.on) : S.resumeWorkspace.off}
-        </Text>
-      )}
-      {resumePicker && loading && <Text color={t.color.muted}>{S.loading}</Text>}
-      {(actionErr || err) && <Text color={t.color.label}>{C.error(actionErr || err)}</Text>}
-
-      {resumePicker ? (
-        <Box backgroundColor={newRowStyle?.backgroundColor} onClick={handleRowClick(0)} width="100%">
-          <Text color={newRowTextColor ?? t.color.label} wrap="truncate-end">
-            {newSelectedRow ? '▸ ' : '  '}{S.newRowMarker} {promptTitle}
-          </Text>
-        </Box>
-      ) : (
-        <Box backgroundColor={newRowStyle?.backgroundColor} flexDirection="row" onClick={handleRowClick(0)} width="100%">
-          <Text bold={newSelectedRow} color={newRowTextColor ?? t.color.muted}>
-            {newSelectedRow ? '▸ ' : '  '}
-          </Text>
-
-          <Box {...fixedSessionColumnStyle()} width={5}>
-            <Text bold={newSelectedRow} color={newRowMarkerColor}>
-              {'+'.padStart(2)}
-            </Text>
-          </Box>
-
-          <Box {...fixedSessionColumnStyle()} width={11}>
-            <Text bold={newSelectedRow} color={newRowMarkerColor} wrap="truncate-end">
-              {S.row.new}
-            </Text>
-          </Box>
-
-          <Box {...fixedSessionColumnStyle()} width={11}>
-            <Text color={newRowTextColor ?? t.color.muted} wrap="truncate-end">
-              {S.row.draft}
-            </Text>
-          </Box>
-
-          <Box {...fixedSessionColumnStyle()} width={18}>
-            <Text color={newRowTextColor ?? t.color.muted} wrap="truncate-end">
-              {draftModelDisplayLabel(draftModel)}
-            </Text>
-          </Box>
-
-          <Box flexGrow={1} flexShrink={1} minWidth={0}>
-            <Text bold={newSelectedRow} color={newRowTextColor ?? t.color.muted} wrap="truncate-end">
-              {promptTitle}
-            </Text>
-          </Box>
-        </Box>
-      )}
+      <PickerHeader error={actionErr || err} filterActive={filterActive} filterUnavailable={filterUnavailable}
+        histCount={histCount} liveCount={liveCount} loading={loading} resumePicker={resumePicker} t={t} width={width} />
+      <DraftRow draft={draft} model={draftModel} onClick={handleRowClick(0)} resumePicker={resumePicker} selected={sel === 0} t={t} />
 
       {offset > 0 && <Text color={t.color.muted}>{C.moreAbove(offset)}</Text>}
       {!listLen && !loading && !filterUnavailable && (
@@ -960,24 +1050,11 @@ export function ActiveSessionSwitcher({
 
         if (resumePicker) {
           const row = kind === 'history' ? history[i - 1 - items.length]! : items[i - 1]!
-          const pendingDelete = confirmDelete === row.id
-          const title = pendingDelete ? S.row.pressDAgain
-            : deleting && selected ? S.row.deleting
-            : closingId === row.id ? S.row.closing
-            : row.title || row.preview || S.row.untitled
-          const current = row.id === currentSessionId
-          const color = rowTextColor ?? t.color.muted
-          const status = kind === 'live' ? (items[i - 1]?.status ?? 'idle') : null
 
           return (
-            <Box backgroundColor={selectedStyle?.backgroundColor} flexDirection="column" key={row.id}
-              onClick={handleRowClick(i)} width="100%">
-              <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-end">
-                {selected ? '▸ ' : '  '}{i}. {status && `${STATUS_GLYPH[status] ?? '·'} `}{title}
-                {current ? ` (${S.row.current})` : ''}
-              </Text>
-              <ResumeRowMetadata color={color} row={row} width={width} />
-            </Box>
+            <ResumeRow closing={closingId === row.id} current={row.id === currentSessionId} deleting={deleting}
+              index={i} key={row.id} kind={kind} onClick={handleRowClick(i)} pendingDelete={confirmDelete === row.id}
+              row={row} selected={selected} t={t} width={width} />
           )
         }
 
@@ -1075,10 +1152,7 @@ export function ActiveSessionSwitcher({
 
             <Box {...fixedSessionColumnStyle()} width={11}>
               <Text
-                color={
-                  rowTextColor ??
-                  (status === 'working' ? t.color.ok : status === 'waiting' ? t.color.label : t.color.muted)
-                }
+                color={rowTextColor ?? sessionStatusColor(t, status)}
                 wrap="truncate-end"
               >
                 {STATUS_GLYPH[status] ?? '·'} {sessionStatusLabel(status)}
