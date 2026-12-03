@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import agent.tool_executor as te
 from agent.tool_executor import _ToolCallRef, _commit_tool_result
-from tools.budget_config import BudgetConfig
+from tools.results import BudgetConfig
 
 
 def _make_agent():
