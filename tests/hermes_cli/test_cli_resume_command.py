@@ -1,3 +1,4 @@
+import logging
 import os
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +24,35 @@ def _make_cli():
 
 
 class TestCliResumeCommand:
+    def test_recent_session_listing_logs_counts_without_session_content(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.return_value = [{
+            "id": "synthetic-session", "title": "PRIVATE_TITLE", "preview": "PRIVATE_PREVIEW",
+            "source": "cli", "last_active": 1,
+        }]
+        cli_obj._session_db = db
+        caplog.set_level(logging.DEBUG, logger="cli")
+
+        rows = cli_obj._list_recent_sessions()
+        record = next((r for r in caplog.records if "/resume diagnostics" in r.getMessage()), None)
+        assert record is not None
+        assert len(rows) == 1
+        assert record.getMessage() == "/resume diagnostics visible_count=1 source_counts={'cli': 1}"
+        assert "PRIVATE_TITLE" not in record.getMessage()
+        assert "PRIVATE_PREVIEW" not in record.getMessage()
+
+    def test_recent_session_listing_does_not_log_store_error_details(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.side_effect = ValueError("PRIVATE_STORE_DETAIL")
+        cli_obj._session_db = db
+        with caplog.at_level(logging.DEBUG, logger="cli"):
+            assert cli_obj._list_recent_sessions() == []
+
+        assert "listing_failed error_type=ValueError" in caplog.text
+        assert "PRIVATE_STORE_DETAIL" not in caplog.text
+
     def test_show_recent_sessions_includes_indexes_and_resume_hint(self, capsys):
         cli_obj = _make_cli()
         cli_obj._list_recent_sessions = MagicMock(return_value=[

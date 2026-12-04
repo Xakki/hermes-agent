@@ -137,14 +137,6 @@ def _auto_resume_denied_source(row: dict) -> bool:
     return source in _LISTING_DENY_SOURCES or source == "unknown"
 
 
-def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied."""
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                 SessionWindow(limit=limit), compact_rows=True)
-    return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
-
-
 def _snapshot_sessions(rid):
     """``(list(_sessions.items()), None)`` under the lock, or ``(None, 5036 error)`` — fail CLOSED."""
     try:
@@ -446,17 +438,18 @@ def _(rid, params: dict, persistence) -> dict:
         limit = int(params.get("limit", 200) or 200)
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
-        from hermes_cli.session_listing import show_subagent_sessions
-
+        from hermes_cli.session_listing import query_recent_session_rows, show_subagent_sessions
         # ``sessions.show_subagents`` (the store's own profile config) re-admits delegate runs (#97202).
         include_subagents = show_subagent_sessions(persistence.scope.profile_dir)
-        rows = _listing_rows(persistence, max(limit * 2, 200), include_hidden=_flag(params, "include_hidden"),
-                             include_subagents=include_subagents)[:limit]
+        rows = query_recent_session_rows(persistence, max(limit * 2, 200), denied=_denied_source, logger=logger,
+                                         include_hidden=_flag(params, "include_hidden"), include_subagents=include_subagents)[:limit]
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.
+        logger.info("session.list completed output_count=%d", len(rows))
         return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
     except Exception as e:
+        logger.warning("session.list failed error_type=%s", type(e).__name__)
         return _err(rid, 5006, str(e))
 
 
@@ -467,7 +460,8 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params) as db, _persistence_for(db) as persistence:
         try:
             # Generous over-fetch: many denied rows must not yield a false "none".
-            rows = ([row for row in _listing_rows(persistence, 200)
+            from hermes_cli.session_listing import query_recent_session_rows
+            rows = ([row for row in query_recent_session_rows(persistence, 200, denied=_denied_source, logger=logger)
                      if not _auto_resume_denied_source(row)]
                     if persistence is not None else [])
             for row in rows[:1]:

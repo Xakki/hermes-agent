@@ -6,11 +6,34 @@ from pathlib import Path
 from typing import Any
 
 from agent.i18n import t
+from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
 from utils import is_truthy_value
 
 _LIST_WORDS = {"list", "ls", "browse"}
 _SEARCH_WORDS = {"search", "find"}
 SUBAGENT_SOURCE = "subagent"
+_SAFE_SOURCES = {"cli", "tui", "desktop", "oneshot", "subagent", "tool", "kanban", "unknown", "cron", "api"}
+
+
+def session_source_counts(rows) -> dict[str, int]:
+    """Count known source labels without exposing arbitrary stored values."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        source = str(row.get("source") or "").strip().lower()
+        key = source if source in _SAFE_SOURCES else "other"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def query_recent_session_rows(persistence, limit: int, *, denied, logger, **kwargs) -> list:
+    """Human-facing rows in activity order; count raw and visible rows separately."""
+    entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
+                                                 SessionWindow(limit=limit), compact_rows=True)
+    rows = [entry.as_list_row() for entry in entries]
+    visible = [row for row in rows if not denied(row)]
+    logger.debug("session.list diagnostics raw_count=%d visible_count=%d source_counts=%s hidden_included=%s",
+                 len(rows), len(visible), session_source_counts(rows), bool(kwargs.get("include_hidden")))
+    return visible
 
 
 def show_subagent_sessions(hermes_home: str | Path) -> bool:
@@ -100,7 +123,6 @@ def query_session_listing(
     """
     search = (search_query or "").strip()
     if persistence is not None:
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
         scoped = None if include_all_sources else source
         entries = persistence.sessions.list_sessions(SessionQuery(
             sources=(scoped,) if scoped else None,
