@@ -149,12 +149,13 @@ def unregister_gateway_notify(session_key: str) -> None:
 def resolve_gateway_approval(session_key: str, choice: str,
                              resolve_all: bool = False,
                              reason: Optional[str] = None,
-                             request_id: Optional[str] = None) -> int:
+                             request_id: Optional[str] = None, *, lease=None) -> int:
     """Unblock waiting agent thread(s) from the gateway's /approve or /deny handler.
 
     *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
     (FIFO) or the one matching *request_id*. *reason* is the ``/deny <reason>`` free text,
-    relayed to the agent in the BLOCKED message. Returns the number resolved.
+    relayed to the agent in the BLOCKED message. A canonical LOCAL child is skipped by all of
+    these generic paths; its owner supplies the exact dispatch lease and request. Returns the number resolved.
     """
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
@@ -164,17 +165,18 @@ def resolve_gateway_approval(session_key: str, choice: str,
         queue = _gateway_queues.get(session_key)
         if not queue:
             return 0
-        if request_id:
+        if lease is not None:
             entry = _entry_for_request(session_key, request_id)
-            if entry is None:
+            if entry is None or entry.owner is not lease or not entry.canonical_pending() or choice not in ("once", "deny"):
                 return 0
-            queue.remove(entry)
             targets = [entry]
-        elif resolve_all:
-            targets = list(queue)
-            queue.clear()
         else:
-            targets = [queue.pop(0)]
+            targets = [entry for entry in queue if entry.deadline is None
+                       and (not request_id or entry.data.get("request_id") == request_id)]
+            if request_id or not resolve_all:
+                targets = targets[:1]
+        for entry in targets:
+            queue.remove(entry)
         if not queue:
             _gateway_queues.pop(session_key, None)
         # Popping the entry and committing its outcome are ONE critical section: the waiter's
@@ -256,13 +258,14 @@ def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> 
 def list_gateway_approvals(session_key: str) -> list[dict]:
     """Return replay-safe snapshots of unresolved approvals for one session."""
     with _lock:
-        return [dict(entry.data) for entry in _gateway_queues.get(session_key, [])]
+        return [dict(entry.data) for entry in _gateway_queues.get(session_key, []) if entry.deadline is None]
 
 
 def list_gateway_approval_authority(session_key: str) -> list[dict]:
     """Per unresolved approval: its ``request_id`` and who may answer it (requester, approvers)."""
     with _lock:
-        return [{"request_id": e.data.get("request_id"), **e.authority} for e in _gateway_queues.get(session_key, [])]
+        return [{"request_id": e.data.get("request_id"), **e.authority} for e in _gateway_queues.get(session_key, [])
+                if e.deadline is None]
 
 
 def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
@@ -310,10 +313,8 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
     if not session_key:
         return None
     with _lock:
-        queue = _gateway_queues.get(session_key)
-        if not queue:
-            return None
-        return dict(queue[0].data)
+        return next((dict(entry.data) for entry in _gateway_queues.get(session_key, [])
+                     if entry.deadline is None), None)
 
 
 def approve_session(session_key: str, pattern_key: str):

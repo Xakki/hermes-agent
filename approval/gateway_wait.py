@@ -25,11 +25,12 @@ logger = logging.getLogger("approval.gate")
 
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "deadline", "event", "expired", "identity",
+                 "observers", "owner", "reason", "result", "settle")
 
     def __init__(self, data: dict):
         self.owner = None
+        self.deadline = None
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
@@ -58,6 +59,10 @@ class _ApprovalEntry:
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
 
+    def canonical_pending(self):
+        return (self.deadline is not None and self.owner.active and not self.event.is_set()
+                and time.monotonic() < self.deadline)
+
 
 def _identity_digest(text) -> str:
     return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
@@ -75,7 +80,7 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, deadline: float | None = None) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
     elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
@@ -88,7 +93,8 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     per-thread interrupt-cause channel (``get_interrupt_reason()``, a trusted fixed
     category), never inferred from message text, so the caller can report a
     withdrawn prompt without inventing a user refusal."""
-    deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    if deadline is None:
+        deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
     heartbeat = activity_heartbeat("waiting for user approval")
     with human_wait_window(session_key):
         while True:
@@ -204,6 +210,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
+    canonical_only = owner is not None and owner.canonical_only
+    if canonical_only:
+        entry.deadline = time.monotonic() + max(timeout_s, 0)
 
     def _enqueue() -> None:
         register_prepared_approval(session_key, entry)
@@ -216,7 +225,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     while True:
         with _approval._lock:
             leader = None
-            if not preparing_terminal_approval():
+            if not canonical_only and not preparing_terminal_approval():
                 leader = next((e for e in _approval._gateway_queues.get(session_key, [])
                                if e.owner is owner and e.identity == entry.identity
                                and list(e.data.get("pattern_keys") or []) == keys
@@ -288,7 +297,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
-        state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
+        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, deadline=entry.deadline,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":

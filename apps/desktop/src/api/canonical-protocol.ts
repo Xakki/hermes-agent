@@ -562,7 +562,8 @@ export class CanonicalDesktopProtocol {
     const sessionId = params.session_id ?? prompt?.session_id
 
     if (!prompt || prompt.session_id !== sessionId || prompt.profile !== canonicalProfile(params.profile) ||
-        prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile))) {
+        (!(method === 'approval.respond' && prompt.detached === true) &&
+          prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile)))) {
       throw new Error('Prompt is stale or unavailable; reconnect before responding')
     }
 
@@ -612,8 +613,9 @@ export class CanonicalDesktopProtocol {
     if (Array.isArray(payload.pending)) { payload.pending_submissions = payload.pending.map(row => ({ ...row, user: row.text })) }
 
     const generation = event.execution_generation ?? payload.execution_generation
+    const detached = payload.detached === true && (event.type === 'approval.request' || event.type === 'approval.settled')
 
-    if (typeof generation === 'number') {
+    if (!detached && typeof generation === 'number') {
       const current = this.generations.get(owner) ?? -1
 
       if (generation < current) { return }
