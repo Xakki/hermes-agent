@@ -7,7 +7,9 @@ from copy import deepcopy
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
+from approval.gate import (
+    is_pending_lease_approval, list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval,
+)
 from gateway.owner_identity import same_owner
 
 
@@ -30,7 +32,7 @@ class PendingControls:
         with self.events.lock:
             if (lease is None or authority.sessions.get(session_id) is not live or live.route != lease.session_key
                     or live.source.user_id != principal or not principal or not owner_attached()
-                    or not lease.pending(prompt_id)):
+                    or not is_pending_lease_approval(lease, prompt_id)):
                 raise RuntimeError('No attached LOCAL owner for detached approval')
             prompt = {'kind': 'approval', 'prompt_id': prompt_id, 'detached': True,
                       'execution_generation': generation, 'choices': ['once', 'deny'],
@@ -60,7 +62,7 @@ class PendingControls:
     def detached_prompts(self, session_id):
         with self.events.lock:
             for prompt_id, (lease, _, _) in list(self.detached.items()):
-                if not lease.pending(prompt_id):
+                if not is_pending_lease_approval(lease, prompt_id):
                     self.settle_detached(session_id, prompt_id)
             return tuple(prompt for _, _, prompt in self.detached.values())
 
@@ -120,7 +122,7 @@ class PendingControls:
                            if prompt_id in self.remote_responders or (
                                not route.event.is_set() if prompt['kind'] == 'clarify' else
                                any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))}
-                          | {'approval' for pid, (lease, _, _) in self.detached.items() if lease.pending(pid)})
+                          | {'approval' for pid, (lease, _, _) in self.detached.items() if is_pending_lease_approval(lease, pid)})
 
     def snapshot(self, session_id, generation):
         with self.events.lock:

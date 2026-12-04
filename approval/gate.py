@@ -198,6 +198,13 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
     return next((e for e in _gateway_queues.get(session_key) or [] if e.data.get("request_id") == request_id), None)
 
 
+def is_pending_lease_approval(lease, request_id: str) -> bool:
+    """Whether the exact request still belongs to this live canonical lease."""
+    with _lock:
+        entry = _entry_for_request(lease.session_key, request_id)
+        return entry is not None and entry.owner is lease and entry.canonical_pending()
+
+
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
     """Mark a pending request whose card could not show the whole command: a card tap may only deny it.
     Every request starts marked; ``restricted=False`` lifts the mark once its card shows the whole command."""

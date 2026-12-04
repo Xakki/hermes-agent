@@ -49,12 +49,6 @@ class NotifyLease:
             raise RuntimeError("Approval notification unavailable: background task ended or transport missing")
         target(data)
 
-    def pending(self, request_id):
-        from approval import gate
-        with gate._lock:
-            entry = gate._entry_for_request(self.session_key, request_id)
-            return entry is not None and entry.owner is self and entry.canonical_pending()
-
     def release(self):
         from approval import gate as approval
         with approval._lock:
