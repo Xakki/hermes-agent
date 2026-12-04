@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Callable
 
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
@@ -26,7 +27,7 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+                 "owner", "reason", "result", "settle", "wait_start_observers")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -49,6 +50,7 @@ class _ApprovalEntry:
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None
         self.observers = []
+        self.wait_start_observers: list[Callable[[int], None]] = []
         self.result: str | None = None  # "once"|"session"|"always"|"deny"
         # Free-text reason from ``/deny <reason>`` so the agent can adapt, not just hear "denied".
         self.reason: str | None = None
@@ -75,7 +77,7 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, wait_start_observers: tuple[Callable[[int], None], ...] = ()) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
     elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
@@ -89,6 +91,15 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     category), never inferred from message text, so the caller can report a
     withdrawn prompt without inventing a user refusal."""
     deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    if wait_start_observers and not event.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            deadline_ms = int((time.time() + remaining) * 1000)
+            for observer in wait_start_observers:
+                try:
+                    observer(deadline_ms)
+                except Exception:
+                    logger.debug("Approval deadline projection failed", exc_info=True)
     heartbeat = activity_heartbeat("waiting for user approval")
     with human_wait_window(session_key):
         while True:
@@ -288,8 +299,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
+        observers = {"wait_start_observers": tuple(entry.wait_start_observers)} if entry.wait_start_observers else {}
         state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
-                            interrupt_log="Approval wait interrupted — returning deny for session %s")
+                            interrupt_log="Approval wait interrupted — returning deny for session %s", **observers)
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":
             # Coalesced followers wake with the cause instead of a deny nobody issued.

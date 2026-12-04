@@ -54,6 +54,7 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   allow_permanent?: boolean
   choices?: string[]
   command?: string
+  deadline_ms?: number | null
   description?: string
   smart_denied?: boolean
 }
@@ -69,6 +70,7 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
 /** Events the canonical gateway publishes that the generated `tui_gateway` contract does not
  *  declare (it has no server→client prompt frames; controls ride the event stream). */
 export interface CanonicalGatewayEventMap {
+  'approval.deadline': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { deadline_ms: number }
   'approval.request': CanonicalApprovalPrompt
   'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
   'clarify.request': CanonicalClarifyPrompt

@@ -177,6 +177,16 @@ def _emit_cancel(req: ServerRequest, reason: str) -> None:
     _emit("request.cancel", req.sid, {"id": req.id, "method": req.method, "reason": reason})
 
 
+def project_approval_deadline(sid: str, approval_id: str, deadline_ms: int) -> None:
+    with _lock:
+        req = next((req for req in _open.values() if req.sid == sid and req.method == "approval"
+                    and req.params.get("request_id") == approval_id), None)
+        if req is None or "deadline_ms" in req.params:
+            return
+        req.params = {**req.params, "deadline_ms": deadline_ms}
+    _emit("request.deadline", sid, {"id": req.id, "method": req.method, "deadline_ms": deadline_ms})
+
+
 def _register(req: ServerRequest) -> None:
     from tui_gateway.contracts import registry as contracts
 

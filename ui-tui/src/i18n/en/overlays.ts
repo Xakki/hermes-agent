@@ -4,6 +4,7 @@
 
 export const overlaysEn = {
   prompt: {
+    secondsRemaining: (seconds: number) => `${seconds}s remaining`,
     approval: {
       title: '⚠ approval required',
       pageMore: (from: number, to: number, total: number) =>
@@ -23,6 +24,10 @@ export const overlaysEn = {
       pending: (turn: string) => `↺ Editing prompt ${turn} — Enter rewinds here and sends · Esc Esc cancels`
     },
     clarify: {
+      noTimeoutSelection: 'No selection',
+      timeoutPreview: (label: string) => `On timeout: ${label}`,
+      manualSelection: (question: string, label: string) => `${question} → ${label} (manual)`,
+      timeoutSelection: (question: string, label: string) => `${question} → ${label} (timeout)`,
       other: 'Other (type your answer)',
       skipped: '(skipped)',
       toggle: 'Space toggle',

@@ -300,10 +300,12 @@ class WorkerControls:
                 _die_with_owner()
 
     def approval(self, data):
-        from approval.gate import ack_gateway_approval
+        from approval.gate import ack_gateway_approval, observe_gateway_wait_start
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
         ack_gateway_approval(self.route, data['request_id'])
+        observe_gateway_wait_start(self.route, data['request_id'], lambda deadline_ms:
+            self.channel.send('prompt_deadline', prompt_id=data['request_id'], deadline_ms=deadline_ms))
 
     def clarify(self, questions):
         """clarify_tool's batch contract: ``callback(questions) -> {answers, outcome, notice?}``.
