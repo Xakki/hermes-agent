@@ -78,4 +78,36 @@ describe('ApprovalPrompt long commands', () => {
     instance.unmount()
     instance.cleanup()
   })
+
+  it('renders the owner deadline and never answers when it expires', async () => {
+    vi.useFakeTimers()
+    const onChoice = vi.fn()
+    const onTell = vi.fn()
+    const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 40 })
+    const frames: string[] = []
+    stdout.on('data', chunk => frames.push(chunk.toString()))
+    const instance = renderSync(
+      <ApprovalPrompt
+        onChoice={onChoice}
+        onTell={onTell}
+        req={{ command: 'print test', description: 'fixture', requestId: 'r1', deadlineMs: Date.now() + 1500 }}
+        t={DEFAULT_THEME}
+      />,
+      { patchConsole: false, stdin: new FakeInput() as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream }
+    )
+
+    try {
+      await vi.advanceTimersByTimeAsync(50)
+      expect(stripAnsi(frames.join(''))).toContain('2s remaining')
+      await vi.advanceTimersByTimeAsync(1550)
+      expect(stripAnsi(frames.join(''))).toContain('0s remaining')
+      expect(onChoice).not.toHaveBeenCalled()
+      expect(onTell).not.toHaveBeenCalled()
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+      vi.useRealTimers()
+    }
+  })
 })

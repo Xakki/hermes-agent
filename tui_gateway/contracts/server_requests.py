@@ -38,6 +38,16 @@ class ClarifyQuestion(Params):
     question: str
     choices: list[str] | None = None
     multi_select: bool = False
+    option_ids: list[str] | None = None
+
+
+class ClarifyTimeoutChoice(Params):
+    option_id: str
+    label: str
+
+
+class ClarifyDecision(ClarifyTimeoutChoice):
+    origin: Literal["manual", "timeout"]
 
 
 class ClarifyRequestParams(ServerRequestParams):
@@ -45,6 +55,8 @@ class ClarifyRequestParams(ServerRequestParams):
 
     questions: list[ClarifyQuestion]
     answers: dict[str, str | None] | None = None
+    deadline_ms: int | None = None
+    timeout_choices: dict[str, ClarifyTimeoutChoice] | None = None
     # A plugin command's ``ctx.ask_choice``: the ``ask_owner`` its ``slash.exec`` carried, so the viewer
     # that ran it answers it on the command's waiter, not in the turn's clarify (absent: the turn's own).
     owner: str | None = None
@@ -199,6 +211,7 @@ class ApprovalRequestParams(ServerRequestParams):
     a card that list does not name."""
 
     request_id: str
+    deadline_ms: int | None = None
     command: str = ""
     description: str = ""
     choices: list[ApprovalChoice] = Field(default_factory=list)
@@ -420,10 +433,20 @@ class RequestCancelReason(WireEnum):
     session_closed = "session_closed"
 
 
+class RequestDeadlinePayload(Payload):
+    id: str
+    method: str
+    deadline_ms: int
+
+
+event("request.deadline", RequestDeadlinePayload, doc="Display deadline for an open native server request.")
+
+
 class RequestCancelPayload(Payload):
     id: str
     method: str
     reason: str  # a RequestCancelReason value; callers in approval/gate may pass their own wording
+    clarify_decisions: dict[str, ClarifyDecision] | None = None
 
 
 event("request.cancel", RequestCancelPayload,

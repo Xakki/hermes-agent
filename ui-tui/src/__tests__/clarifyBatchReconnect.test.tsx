@@ -103,16 +103,20 @@ const ticks = async () => { for (let i = 0; i < 40; i++) { await vi.advanceTimer
 
 it('a reconnect keeps an open clarify batch on screen with its locked answer; a cancel held behind the snapshot still closes it', async () => {
   vi.useFakeTimers()
+  const deadlineMs = Date.now() + 60_000
+  const batch = { ...BATCH, params: { ...BATCH.params, deadline_ms: deadlineMs,
+    timeout_choices: { q1: { option_id: 'q1:1', label: 'L' } } } }
   const gw = new GatewayClient(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
   const recoverSidRef = { current: 'a' as null | string }
   let lifecycle!: ReturnType<typeof useSessionLifecycle>
 
+  const sys = vi.fn()
   gw.on('event', createGatewayEventHandler({
     composer: { dequeue: () => undefined, queueEditRef: { current: null }, sendQueued: noop, setInput: noop },
     gateway: { gw, rpc: async () => null },
     session: { STARTUP_RESUME_ID: '', colsRef: { current: 80 }, newSession: noop, recoverSidRef, resetSession: noop,
       resumeById: (id: string) => lifecycle.resumeById(id), setCatalog: noop },
-    submission: { submitRef: { current: noop } }, system: { bellOnComplete: false, sys: noop },
+    submission: { submitRef: { current: noop } }, system: { bellOnComplete: false, sys },
     transcript: { appendMessage: noop, panel: noop, setHistoryItems: noop },
     voice: { setProcessing: noop, setRecording: noop, setVoiceEnabled: noop }
   } as any))
@@ -144,10 +148,10 @@ it('a reconnect keeps an open clarify batch on screen with its locked answer; a 
     expect(getUiState().sid).toBe('a')
 
     // The owner asks both questions as one batch; q0 gets locked, then the socket drops.
-    FakeWebSocket.instances.at(-1)!.message(JSON.stringify({ jsonrpc: '2.0', ...BATCH }))
+    FakeWebSocket.instances.at(-1)!.message(JSON.stringify({ jsonrpc: '2.0', ...batch }))
     await ticks()
     expect($overlayState.get().clarify?.requestId).toBe('srq-batch1')
-    resumeReply = snapshot({ open_requests: [{ ...BATCH, params: { ...BATCH.params, answers: { q0: 'red' } } }] })
+    resumeReply = snapshot({ open_requests: [{ ...batch, params: { ...batch.params, answers: { q0: 'red' } } }] })
     FakeWebSocket.instances.at(-1)!.close(1006)
     await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS + 50)
     FakeWebSocket.instances.at(-1)!.open()
@@ -155,18 +159,24 @@ it('a reconnect keeps an open clarify batch on screen with its locked answer; a 
 
     // gateway.ready -> resumeById(recoverSid): the form is back, with q0 still locked.
     expect(getUiState()).toMatchObject({ sid: 'a', busy: true })
-    expect($overlayState.get().clarify).toMatchObject({ requestId: 'srq-batch1', answers: { q0: 'red' } })
+    expect($overlayState.get().clarify).toMatchObject({
+      requestId: 'srq-batch1', answers: { q0: 'red' }, deadlineMs, timeoutLabels: { q1: 'L' }
+    })
     expect($overlayState.get().clarify?.questions.map(q => q.qid)).toEqual(['q0', 'q1'])
 
-    // Another viewer settles it after the owner read the snapshot: its request.cancel (past the
+    // The owner settles it after reading the snapshot: its request.cancel (past the
     // snapshot's fence) beats the resume reply, is held, and must still close the restored form.
     lifecycle.resumeById('a')
     await vi.advanceTimersByTimeAsync(0)
     FakeWebSocket.instances.at(-1)!.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'request.cancel',
       session_id: 'a', replay_epoch: 'r1', seq: 11, authority_epoch: 1, execution_generation: 4,
-      payload: { id: 'srq-batch1', method: 'clarify', reason: 'resolved' } } }))
+      payload: { id: 'srq-batch1', method: 'clarify', reason: 'timeout', clarify_decisions: {
+        q0: { option_id: 'q0:0', label: 'red', origin: 'manual' },
+        q1: { option_id: 'q1:1', label: 'L', origin: 'timeout' }
+      } } } }))
     await ticks()
     expect($overlayState.get().clarify).toBeNull()
     expect(hasOpenServerRequest('srq-batch1')).toBe(false)
+    expect(sys).toHaveBeenCalledWith('Colour? → red (manual)\nSize? → L (timeout)')
   } finally { instance.unmount(); gw.kill() }
 })

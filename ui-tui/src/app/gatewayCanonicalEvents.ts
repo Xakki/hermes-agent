@@ -3,6 +3,7 @@ import type {
   SessionInfo
 } from '@hermes/shared/gateway-types'
 
+import { promptDeadlineMs } from './createServerRequestHandler.js'
 import { patchOverlayState } from './overlayStore.js'
 import { patchUiState } from './uiStore.js'
 
@@ -149,6 +150,7 @@ export function openCanonicalApproval(
       allowPermanent: shared.allow_permanent !== false,
       choices: shared.choices,
       command: String(shared.command ?? ''),
+      deadlineMs: promptDeadlineMs(shared.deadline_ms),
       description: String(shared.description ?? 'dangerous command'),
       requestId: shared.prompt_id,
       sharedControl,
@@ -157,4 +159,21 @@ export function openCanonicalApproval(
   })
   setStatus('approval needed')
   ringPromptBell()
+}
+
+export function updateCanonicalApprovalDeadline(ev: GatewayEventOf<'approval.deadline'>) {
+  const payload = ev.payload
+  const deadlineMs = promptDeadlineMs(payload?.deadline_ms)
+
+  if (payload && deadlineMs !== undefined) {
+    patchOverlayState(prev => {
+      const approval = prev.approval
+      const control = approval?.sharedControl
+
+      return approval && control && control.session_id === ev.session_id && control.prompt_id === payload.prompt_id &&
+        control.execution_generation === payload.execution_generation
+        ? { ...prev, approval: { ...approval, deadlineMs } }
+        : prev
+    })
+  }
 }

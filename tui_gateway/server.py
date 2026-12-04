@@ -725,6 +725,9 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
     # surface resolved it): withdraw now, or the request stays in ``open_requests`` for every later resume.
     if request_id and not _approval.register_gateway_settle(session_key, request_id, settle):
         settle("resolved")
+    elif request_id:
+        _approval.observe_gateway_wait_start(session_key, request_id, lambda deadline_ms:
+            server_requests.project_approval_deadline(sid, request_id, deadline_ms))
 
 
 def _status_update(sid: str, kind: str, text: str | None = None):

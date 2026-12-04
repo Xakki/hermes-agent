@@ -39,16 +39,17 @@ import {
   isGenericErrorEvent,
   openCanonicalApproval,
   openCanonicalClarify,
-  settleSharedPrompt
+  settleSharedPrompt,
+  updateCanonicalApprovalDeadline
 } from './gatewayCanonicalEvents.js'
+import { cancelServerRequest, updateRequestDeadline } from './gatewayRequestEvents.js'
 import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
-import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
+import { getOverlayState, patchOverlayState } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
 import { flashGoodVibes, flashPet } from './petFlashStore.js'
-import { forgetServerRequest } from './serverRequestStore.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
   mutateCanonicalSession,
@@ -67,7 +68,6 @@ import {
   describeRpcError,
   describeTurnFailure,
   isBareErrorText,
-  promptTimeoutNotice,
   stderrLooksLikeProblem,
   stderrProblemActivity
 } from './userMessages.js'
@@ -1626,42 +1626,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return turnController.pushImageSegment(ev.payload.image_path, ev.payload.tool_id)
       }
 
-      case 'request.cancel': {
-        // The backend withdrew a server→client request (timeout / interrupt /
-        // session close): tear down whichever card carries that id. A clarify
-        // that timed out is persisted as an abandoned prompt by tool.complete.
-        const id = ev.payload?.id
+      case 'request.deadline':
+        return updateRequestDeadline(ev)
 
-        if (!id) {
-          return
-        }
-
-        // A password/secret/vault card that timed out vanished silently; say
-        // what happened and how to get it back. Clarify already records its
-        // own "(timed out)" line via tool.complete.
-        const timeoutNotice = promptTimeoutNotice(ev.payload?.method, ev.payload?.reason)
-
-        if (timeoutNotice) {
-          sys(timeoutNotice)
-        }
-
-        forgetServerRequest(id)
-        patchOverlayState(prev => {
-          const next = { ...prev }
-          let changed = false
-
-          for (const key of ['approval', 'clarify', ...SENSITIVE_PROMPTS] as const) {
-            if (prev[key]?.requestId === id) {
-              next[key] = null
-              changed = true
-            }
-          }
-
-          return changed ? next : prev
-        })
-
-        return
-      }
+      case 'request.cancel':
+        return cancelServerRequest(ev, sys)
 
       // Canonical gateways publish generation-bound shared controls as events
       // carrying `prompt_id` (see gatewayCanonicalEvents.ts).
@@ -1672,6 +1641,11 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'approval.request':
         openCanonicalApproval(ev, setStatus, ringPromptBell)
+
+        return
+
+      case 'approval.deadline':
+        updateCanonicalApprovalDeadline(ev)
 
         return
 
