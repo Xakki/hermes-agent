@@ -9822,6 +9822,19 @@
             "title": "Execution Generation",
             "type": "integer"
           },
+          "detached": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detached"
+          },
           "choices": {
             "items": {
               "type": "string"

@@ -1144,6 +1144,10 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied")
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
+            if kind == 'approval' and isinstance(prompt_id, str) and prompt_id in live.controls.detached:
+                if not live.event_stream.fanout.contains(self.events.get(actor.transport_id)):
+                    raise AuthorityRefusal('permission_denied')
+                return live.controls.respond_detached(ref.session_id, actor, generation, prompt_id, response)
             self.check_approval_generation(ref.session_id, generation)
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")

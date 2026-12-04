@@ -562,7 +562,8 @@ export class CanonicalDesktopProtocol {
     const sessionId = params.session_id ?? prompt?.session_id
 
     if (!prompt || prompt.session_id !== sessionId || prompt.profile !== canonicalProfile(params.profile) ||
-        prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile))) {
+        (!(method === 'approval.respond' && prompt.detached === true) &&
+          prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile)))) {
       throw new Error('Prompt is stale or unavailable; reconnect before responding')
     }
 
@@ -601,6 +602,15 @@ export class CanonicalDesktopProtocol {
     }
   }
 
+  private acceptEventGeneration(type: string, owner: string, generation: unknown, detached: unknown): boolean {
+    if (detached === true && (type === 'approval.request' || type === 'approval.settled')) { return true }
+    if (typeof generation !== 'number') { return true }
+    if (generation < (this.generations.get(owner) ?? -1)) { return false }
+
+    this.generations.set(owner, generation)
+    return true
+  }
+
   event(event: { type: string; session_id?: string; profile?: string; execution_generation?: unknown; payload?: unknown }) {
     const payload = event.payload as Record<string, unknown> | undefined
 
@@ -612,13 +622,7 @@ export class CanonicalDesktopProtocol {
     if (Array.isArray(payload.pending)) { payload.pending_submissions = payload.pending.map(row => ({ ...row, user: row.text })) }
 
     const generation = event.execution_generation ?? payload.execution_generation
-
-    if (typeof generation === 'number') {
-      const current = this.generations.get(owner) ?? -1
-
-      if (generation < current) { return }
-      this.generations.set(owner, generation)
-    }
+    if (!this.acceptEventGeneration(event.type, owner, generation, payload.detached)) { return }
 
     // C20: only a frame that passed the generation fence may retire a live Discard action.
     if (Array.isArray(payload.pending)) { this.reconcileUnknownAdmissions(sid, profile, payload.pending) }

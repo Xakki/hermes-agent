@@ -15,9 +15,10 @@ _leases = WeakSet()  # Guarded by approval._lock; does not keep completed worker
 
 
 class NotifyLease:
-    def __init__(self, session_key, callback):
+    def __init__(self, session_key, callback, *, canonical_only=False):
         self.session_key = session_key
         self.callback = callback
+        self.canonical_only = canonical_only
         self.active = True
 
     def _target_locked(self):
@@ -30,6 +31,8 @@ class NotifyLease:
         from approval import gate as approval
         if not self.active:
             return None
+        if self.canonical_only:
+            return self.callback
         return self.callback or approval._gateway_notify_cbs.get(self.session_key)
 
     def deliverable(self):
@@ -66,7 +69,9 @@ def acquire(session_key):
     from approval import gate as approval
     with approval._lock:
         # Only a transport built to outlive its turn is kept; a turn-scoped callback is not.
-        lease = NotifyLease(session_key, getattr(approval._gateway_notify_cbs.get(session_key), "background_notify", None))
+        notify = approval._gateway_notify_cbs.get(session_key)
+        lease = NotifyLease(session_key, getattr(notify, "background_notify", None),
+                            canonical_only=getattr(notify, "canonical_background", False) is True)
         _leases.add(lease)
         return lease
 
