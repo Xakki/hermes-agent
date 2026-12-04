@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
-import { open } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { constants } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { useEffect, useState } from 'react'
@@ -27,9 +28,11 @@ const inflight = new Map<string, Promise<GitStatus>>()
 
 const runGit = async (cwd: string, args: string[]): Promise<null | string> => {
   try {
-    const { stdout } = await pexec('git', ['-C', cwd, ...args], {
+    const { stdout } = await pexec('git', ['-C', cwd, '-c', 'core.fsmonitor=false', ...args], {
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       maxBuffer: 4 * 1024 * 1024,
-      timeout: TIMEOUT_MS
+      timeout: TIMEOUT_MS,
+      windowsHide: true
     })
 
     return stdout
@@ -61,6 +64,7 @@ export const MAX_UNTRACKED_TOTAL_LINES = 100_000
 const untrackedTextLines = async (cwd: string, paths: string[]) => {
   let total = 0
   let totalBytes = 0
+  const content = Buffer.allocUnsafe(MAX_UNTRACKED_FILE_BYTES)
 
   for (const path of paths.slice(0, MAX_UNTRACKED_FILES)) {
     const bytesToRead = Math.min(MAX_UNTRACKED_FILE_BYTES, MAX_UNTRACKED_TOTAL_BYTES - totalBytes)
@@ -72,9 +76,20 @@ const untrackedTextLines = async (cwd: string, paths: string[]) => {
     let file
 
     try {
-      file = await open(resolve(cwd, path), 'r')
-      const content = Buffer.allocUnsafe(bytesToRead)
-      const { bytesRead } = await file.read(content, 0, content.length, 0)
+      const filename = join(cwd, path)
+
+      // Do not follow untracked links or block on special files substituted after status.
+      if (!(await lstat(filename)).isFile()) {
+        continue
+      }
+
+      file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+
+      if (!(await file.stat()).isFile()) {
+        continue
+      }
+
+      const { bytesRead } = await file.read(content, 0, bytesToRead, 0)
       totalBytes += bytesRead
 
       if (bytesRead === 0 || content.subarray(0, bytesRead).includes(0)) {
@@ -130,26 +145,25 @@ const parseStatus = (output: string) => {
 }
 
 export const resolveGitStatus = async (cwd: string): Promise<GitStatus> => {
-  const inside = await runGit(cwd, ['rev-parse', '--is-inside-work-tree'])
+  const root = (await runGit(cwd, ['rev-parse', '--show-toplevel']))?.replace(/\r?\n$/, '')
 
-  if (inside?.trim() !== 'true') {
+  if (!root) {
     return EMPTY
   }
 
-  const [branchOutput, statusOutput, stagedDiff, unstagedDiff, rootOutput] = await Promise.all([
-    runGit(cwd, ['branch', '--show-current']),
-    runGit(cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
-    runGit(cwd, ['diff', '--cached', '--numstat', '--']),
-    runGit(cwd, ['diff', '--numstat', '--']),
-    runGit(cwd, ['rev-parse', '--show-toplevel'])
+  const [branchOutput, statusOutput, stagedDiff, unstagedDiff] = await Promise.all([
+    runGit(root, ['branch', '--show-current']),
+    runGit(root, ['status', '--porcelain=v2', '-z', '--untracked-files=all']),
+    runGit(root, ['diff', '--cached', '--numstat', '--no-ext-diff', '--no-textconv', '--']),
+    runGit(root, ['diff', '--numstat', '--no-ext-diff', '--no-textconv', '--'])
   ])
 
-  if (statusOutput === null || rootOutput === null) {
+  if (statusOutput === null || stagedDiff === null || unstagedDiff === null) {
     return EMPTY
   }
 
   const { files, untracked } = parseStatus(statusOutput)
-  const untrackedLines = await untrackedTextLines(rootOutput.replace(/\r?\n$/, ''), untracked)
+  const untrackedLines = untracked.length ? await untrackedTextLines(root, untracked) : 0
 
   return {
     branch: branchOutput?.trim() || null,

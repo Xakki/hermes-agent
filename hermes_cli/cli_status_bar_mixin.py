@@ -295,7 +295,6 @@ class CLIStatusBarMixin:
         except Exception:
             pass
 
-
         # Battery reads are memoised inside agent.battery, so per-repaint polling is cheap.
         if getattr(self, "_battery_visible", False):
             try:
@@ -1065,17 +1064,19 @@ class CLIStatusBarMixin:
         if width < 6 or not (show_cwd or show_branch):
             return ""
         store = getattr(self, "_session_db", None)
-        state = (store.connection.states.get(getattr(self, "session_id", ""))
-                 if isinstance(store, GatewaySessionStore) else None)
-        info = state.info if state is not None else {}
-        cwd = info.get("cwd") or os.getenv("TERMINAL_CWD")
-        if not cwd:
+        session_id = getattr(self, "session_id", None)
+        if isinstance(store, GatewaySessionStore) and session_id:
+            state = store.connection.states.get(session_id)
+            info = state.info if state is not None else {}
+            cwd = info.get("cwd") or ""
+            is_local = info.get("terminal_backend") == "local"
+        else:
             try:
-                cwd = os.getcwd()
+                cwd = os.getenv("TERMINAL_CWD") or os.getcwd()
             except OSError:
                 return ""
-        backend = info.get("terminal_backend") or os.getenv("TERMINAL_ENV") or "local"
-        branch = current_git_branch(cwd) if show_branch and backend == "local" else ""
+            is_local = (os.getenv("TERMINAL_ENV") or "local").strip().lower() == "local"
+        branch = current_git_branch(cwd) if cwd and show_branch and is_local else ""
         return format_workspace_label(cwd if show_cwd else "", branch, width)
 
     def _status_bar_segments(

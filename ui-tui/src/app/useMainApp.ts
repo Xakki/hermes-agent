@@ -69,7 +69,7 @@ import { setSlashCatalog, useSlashCatalog } from './slashCatalog.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { patchTurnState, useTurnSelector } from './turnStore.js'
-import { $uiState, getUiState, patchUiState, sessionCwd } from './uiStore.js'
+import { $uiState, getUiState, patchUiState } from './uiStore.js'
 import { useApprovalAnswers } from './useApprovalAnswers.js'
 import { useBatteryPoll } from './useBatteryPoll.js'
 import { useComposerState } from './useComposerState.js'
@@ -91,14 +91,6 @@ import { useSubmission } from './useSubmission.js'
 const BRACKET_PASTE_ON = '\x1b[?2004h'
 const BRACKET_PASTE_OFF = '\x1b[?2004l'
 const MAX_HEIGHT_CACHE_BUCKETS = 12
-
-function useWorkspaceLabel({ info, sid }: UiState) {
-  const cwd = info?.cwd || (sid ? '' : sessionCwd() || '')
-  const backend = info?.terminal_backend
-  const status = useGitStatus(!backend || backend === 'local' ? cwd : '')
-
-  return fmtAgentStatus(cwd, status, info?.project?.name, 28)
-}
 
 interface ExitClose {
   close: () => Promise<void>
@@ -297,6 +289,14 @@ function copyMeasuredHeights(
       cache.set(row.key, h)
     }
   }
+}
+
+function useStatusWorkspace({ info, sid }: Pick<UiState, 'info' | 'sid'>) {
+  const attachedGateway = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+  const cwd = info?.cwd || (!sid && !attachedGateway ? process.env.HERMES_CWD || process.cwd() : '')
+  const status = useGitStatus(!attachedGateway && info?.terminal_backend === 'local' ? cwd : '')
+
+  return fmtAgentStatus(cwd, status, info?.project?.name)
 }
 
 export function useMainApp(gw: GatewayClient) {
@@ -1595,7 +1595,7 @@ export function useMainApp(gw: GatewayClient) {
   // randomly disappear when the live tail scrolls offscreen.
   const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
 
-  const cwdLabel = useWorkspaceLabel(ui)
+  const cwdLabel = useStatusWorkspace(ui)
 
   const appStatus = useMemo(
     () => ({

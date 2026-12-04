@@ -85,6 +85,14 @@ def test_status_bar_uses_session_cwd_and_preserves_fields(monkeypatch, tmp_path,
     assert "⎇ session-branch" in branch_only
     assert "session-subdir" not in branch_only
 
+    cli_obj._status_bar_field_set_cache = None
+    cli_obj.session_id = "other"
+    between = render(160)
+    assert "session-subdir" not in between and "launch-folder" not in between
+    connection.state(cli_obj.session_id).adopt_snapshot({"info": {"cwd": str(nested), "terminal_backend": "ssh"}})
+    remote = render(160)
+    assert "session-subdir" in remote and "session-branch" not in remote
+
 
 def test_branch_refreshes_and_omits_detached_head(monkeypatch, tmp_path):
     (tmp_path / ".git").mkdir()
