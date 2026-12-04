@@ -41,6 +41,22 @@ class CredentialPoolSelectionMixin:
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
 
+    def identity_for_entry_id(
+        self, entry_id: Any, api_key_hint: Any = None,
+    ) -> Optional[dict[str, str]]:
+        """Snapshot the non-secret identity of the exact credential selected for a request."""
+        if not isinstance(entry_id, str) or not entry_id:
+            return None
+        with self._lock:
+            entry = self._find(lambda candidate: candidate.id == entry_id)
+            # A refresh or fallback can replace the runtime key before the entry id is rebound.
+            if entry is None or (api_key_hint is not None and entry.runtime_api_key != api_key_hint):
+                return None
+            identity = {"credential_id": entry.id}
+            if entry.label is not None:
+                identity["account_name"] = str(entry.label)
+            return identity
+
     @contextlib.contextmanager
     def _store_synced(self, *, counters: bool = False) -> Iterator[None]:
         """Hold the auth-store lock with this pool's rows brought in line with the store (no-op for a pool it doesn't own).
