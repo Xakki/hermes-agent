@@ -1,4 +1,4 @@
-"""Generation-bound projection/control of the existing blocking approval queue.
+"""Canonical projection/control of the existing blocking approval queue.
 
 Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
@@ -7,7 +7,8 @@ from copy import deepcopy
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.gate import list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
+from gateway.owner_identity import same_owner
 
 
 class PendingControls:
@@ -15,6 +16,66 @@ class PendingControls:
         self.events = events
         self.pending = PromptTable()  # a prompt leaving it is settled for observers
         self.remote_responders = {}
+        self.detached = {}
+
+    def register_detached(self, authority, session_id, live, principal, generation, lease, data):
+        from gateway.run import _redact_approval_command
+
+        def owner_attached():
+            return any('session:approve' in actor.capabilities and same_owner(principal, actor.subject)
+                       and self.events.fanout.contains(authority.events.get(actor.transport_id))
+                       for actor in live.subscribers.values())
+
+        prompt_id = data['request_id']
+        with self.events.lock:
+            if (lease is None or authority.sessions.get(session_id) is not live or live.route != lease.session_key
+                    or live.source.user_id != principal or not principal or not owner_attached()
+                    or not lease.pending(prompt_id)):
+                raise RuntimeError('No attached LOCAL owner for detached approval')
+            prompt = {'kind': 'approval', 'prompt_id': prompt_id, 'detached': True,
+                      'execution_generation': generation, 'choices': ['once', 'deny'],
+                      'command': _redact_approval_command(data.get('command', '')),
+                      'description': _redact_approval_command(data.get('description', '')),
+                      'timeout_s': data['timeout_s']}
+            if 'edit' in data:
+                prompt['edit'] = deepcopy(data['edit'])
+            if not observe_gateway_settle(live.route, prompt_id, lambda _: self.settle_detached(session_id, prompt_id)):
+                raise RuntimeError('Detached approval is no longer pending')
+            self.detached[prompt_id] = (lease, principal, prompt)
+            try:
+                if (not self.events.publish(session_id, prompt, event_type='approval.request', execution={})
+                        or not owner_attached()):
+                    raise RuntimeError('Could not deliver detached approval')
+            except Exception:
+                # Drop the response route before releasing the lock, not when the waiter unwinds.
+                self.settle_detached(session_id, prompt_id)
+                raise
+
+    def settle_detached(self, session_id, prompt_id):
+        with self.events.lock:
+            if self.detached.pop(prompt_id, None) is not None:
+                self.events.publish(session_id, {'prompt_id': prompt_id, 'detached': True},
+                                    event_type='approval.settled', execution={})
+
+    def detached_prompts(self, session_id):
+        with self.events.lock:
+            for prompt_id, (lease, _, _) in list(self.detached.items()):
+                if not lease.pending(prompt_id):
+                    self.settle_detached(session_id, prompt_id)
+            return tuple(prompt for _, _, prompt in self.detached.values())
+
+    def respond_detached(self, session_id, actor, generation, prompt_id, response):
+        lease, principal, prompt = self.detached[prompt_id]
+        if not same_owner(principal, actor.subject):
+            raise AuthorityRefusal('permission_denied')
+        # The dispatch generation is echoed for wire compatibility, not execution authority.
+        if generation != prompt['execution_generation']:
+            raise AuthorityRefusal('stale_generation')
+        if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:
+            raise AuthorityRefusal('invalid_params')
+        resolved = resolve_gateway_approval(lease.session_key, response['choice'], request_id=prompt_id, lease=lease)
+        self.settle_detached(session_id, prompt_id)
+        return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
 
     def register(self, session_id, route, generation, data, *, timeout_s=None):
         from gateway.run import _redact_approval_command
@@ -58,7 +119,8 @@ class PendingControls:
             return sorted({prompt['kind'] for prompt_id, (route, prompt) in self.pending.items()
                            if prompt_id in self.remote_responders or (
                                not route.event.is_set() if prompt['kind'] == 'clarify' else
-                               any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))})
+                               any(p['request_id'] == prompt_id for p in list_gateway_approvals(route)))}
+                          | {'approval' for pid, (lease, _, _) in self.detached.items() if lease.pending(pid)})
 
     def snapshot(self, session_id, generation):
         with self.events.lock:
@@ -71,7 +133,8 @@ class PendingControls:
                     self.remote_responders.pop(prompt_id, None)
                     self.events.publish(session_id, {'prompt_id': prompt_id,
                         'execution_generation': prompt['execution_generation']}, event_type=prompt['kind'] + '.settled')
-            return tuple(deepcopy(prompt) for _, prompt in self.pending.values())
+            return (tuple(deepcopy(prompt) for _, prompt in self.pending.values())
+                    + deepcopy(self.detached_prompts(session_id)))
 
     def respond(self, session_id, generation, prompt_id, response, *, kind="approval"):
         with self.events.lock:
