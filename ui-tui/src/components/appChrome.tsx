@@ -334,6 +334,48 @@ export function statusRuleWidths(cols: number, cwdLabel: string, minLeftContent 
   return { leftWidth, rightWidth, separatorWidth }
 }
 
+const WORKSPACE_SEPARATOR = ' · '
+
+function statusWorkspaceLayout(cols: number, cwdLabel: string, sessionTitle: string | undefined, showTitle: boolean, essentialWidth: number) {
+  const titleLabel = sessionTitle && showTitle ? ` ${sessionTitle} ` : ''
+  const bothLabels = `${cwdLabel}${WORKSPACE_SEPARATOR}${titleLabel}`
+
+  const workspaceRoom = statusRuleWidths(cols, bothLabels, essentialWidth).rightWidth -
+    stringWidth(titleLabel) - stringWidth(WORKSPACE_SEPARATOR)
+
+  const showWorkspace = !!cwdLabel && (!titleLabel || workspaceRoom >= Math.min(12, stringWidth(cwdLabel)))
+  const rightLabel = titleLabel && showWorkspace ? bothLabels : titleLabel || cwdLabel
+
+  return { ...statusRuleWidths(cols, rightLabel, essentialWidth), cwdLabel, showWorkspace, titleLabel, workspaceRoom }
+}
+
+function renderStatusWorkspace(layout: ReturnType<typeof statusWorkspaceLayout>, t: Theme) {
+  const { cwdLabel, rightWidth, separatorWidth, showWorkspace, titleLabel, workspaceRoom } = layout
+
+  if (rightWidth <= 0) {
+    return null
+  }
+
+  return (
+    <>
+      <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
+      <Box flexShrink={0} width={rightWidth}>
+        {showWorkspace && (
+          <Box flexShrink={0} width={titleLabel ? workspaceRoom : rightWidth}>
+            <Text color={t.color.label} wrap="truncate-start">{cwdLabel}</Text>
+          </Box>
+        )}
+        {titleLabel && (
+          <>
+            {showWorkspace && <Text color={t.color.muted}>{WORKSPACE_SEPARATOR}</Text>}
+            <Text bold color={t.color.accent} wrap="truncate-end">{titleLabel}</Text>
+          </>
+        )}
+      </Box>
+    </>
+  )
+}
+
 // Progressive disclosure for the status rule's lower-priority tail segments.
 // As the terminal narrows we shed the least important pieces first (cost →
 // bg → voice → compressions → duration → context bar), and below the bar
@@ -545,6 +587,8 @@ function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: 
 // `wire` is the level the route actually sends (session.info.reasoning_effort_wire):
 // a clamped Hermes step such as `ultra` reads `ultra→max`, like the CLI's
 // "ultra (sends max on this route)", never as a distinct wire level (#61634).
+// The effort always renders — including the default `medium` — so the bar
+// states the active reasoning level instead of hiding it.
 const effortLabel = (effort?: string, wire?: string) => {
   const value = String(effort ?? '')
     .trim()
@@ -554,22 +598,15 @@ const effortLabel = (effort?: string, wire?: string) => {
     .trim()
     .toLowerCase()
 
-  if (!value || value === 'medium' || value === 'normal' || value === 'default') {
+  if (!value) {
     return ''
   }
 
   return sent && sent !== value ? `${value}→${sent}` : value
 }
 
-const shortModelLabel = (model: string) =>
-  model
-    .split('/')
-    .pop()!
-    .replace(/^claude[-_]/, '')
-    .replace(/^anthropic[-_]/, '')
-    .replace(/[-_]/g, ' ')
-    .replace(/\b(\d+)\s+(\d+)\b/g, '$1.$2')
-    .trim()
+// The model KEY verbatim (config key, e.g. `gpt-6.2-sol`), provider prefix stripped.
+const shortModelLabel = (model: string) => model.split('/').pop()!.trim()
 
 const modelLabel = (model: string, effort?: string, fast?: boolean, effortWire?: string) =>
   [shortModelLabel(model), effortLabel(effort, effortWire), fast ? tr('status.fast') : ''].filter(Boolean).join(' ')
@@ -690,8 +727,8 @@ export function StatusRule({
     stringWidth(modelText) +
     (ctxLabel ? stringWidth(' │ ') + stringWidth(ctxLabel) : 0)
 
-  const rightLabel = sessionTitle && ok('title') ? ` ${sessionTitle} ` : cwdLabel
-  const { leftWidth, rightWidth, separatorWidth } = statusRuleWidths(cols, rightLabel, essentialWidth)
+  const workspaceLayout = statusWorkspaceLayout(cols, cwdLabel, sessionTitle, ok('title'), essentialWidth)
+  const { leftWidth } = workspaceLayout
 
   // Whole-segment progressive disclosure for the tail: a segment renders only
   // if it fits in the space left after the pinned essentials, evaluated in
@@ -937,16 +974,7 @@ export function StatusRule({
         <SpawnHud t={t} />
       </Box>
 
-      {rightWidth > 0 ? (
-        <>
-          <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
-          <Box flexShrink={0} width={rightWidth}>
-            <Text bold={!!sessionTitle} color={sessionTitle ? t.color.accent : t.color.label} wrap="truncate-end">
-              {rightLabel}
-            </Text>
-          </Box>
-        </>
-      ) : null}
+      {renderStatusWorkspace(workspaceLayout, t)}
     </Box>
   )
 }

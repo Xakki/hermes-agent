@@ -30,9 +30,9 @@ import { RESIZE_COALESCE_MS } from '../config/timing.js'
 import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
 import { SECTION_NAMES, sectionMode } from '../domain/details.js'
 import { hasPasteChip } from '../domain/pasteExpand.js'
-import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
+import { composeTabTitle, fmtAgentStatus, shortCwd } from '../domain/paths.js'
 import { type GatewayClient } from '../gatewayClient.js'
-import { useGitBranch } from '../hooks/useGitBranch.js'
+import { useGitStatus } from '../hooks/useGitStatus.js'
 import { pruneVirtualHeightCache, useVirtualHistory } from '../hooks/useVirtualHistory.js'
 import { t } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -289,6 +289,14 @@ function copyMeasuredHeights(
       cache.set(row.key, h)
     }
   }
+}
+
+function useStatusWorkspace({ info, sid }: Pick<UiState, 'info' | 'sid'>) {
+  const attachedGateway = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+  const cwd = info?.cwd || (!sid && !attachedGateway ? process.env.HERMES_CWD || process.cwd() : '')
+  const status = useGitStatus(!attachedGateway && info?.terminal_backend === 'local' ? cwd : '')
+
+  return fmtAgentStatus(cwd, status, info?.project?.name)
 }
 
 export function useMainApp(gw: GatewayClient) {
@@ -1587,15 +1595,11 @@ export function useMainApp(gw: GatewayClient) {
   // randomly disappear when the live tail scrolls offscreen.
   const appProgress = useMemo(() => ({ showProgressArea }), [showProgressArea])
 
-  const cwd = ui.info?.cwd || process.env.HERMES_CWD || process.cwd()
-  const gitBranch = useGitBranch(cwd)
+  const cwdLabel = useStatusWorkspace(ui)
 
   const appStatus = useMemo(
     () => ({
-      // Cap the status-bar cwd/branch label tighter than the shared default so
-      // it doesn't dominate the bar; the status rule reserves the left-side
-      // essentials and truncates this further on narrow terminals.
-      cwdLabel: fmtProjectCwdBranch(cwd, gitBranch, ui.info?.project?.name, 28),
+      cwdLabel,
       goodVibesTick,
       lastTurnEndedAt: ui.sid ? lastTurnEndedAt : null,
       sessionStartedAt: ui.sid ? sessionStartedAt : null,
@@ -1613,8 +1617,7 @@ export function useMainApp(gw: GatewayClient) {
           : `${voiceEnabled ? i18n.session.main.voiceOn : i18n.session.main.voiceOff}${voiceTts ? i18n.session.main.voiceTtsSuffix : ''}`
     }),
     [
-      cwd,
-      gitBranch,
+      cwdLabel,
       goodVibesTick,
       i18n,
       lastTurnEndedAt,

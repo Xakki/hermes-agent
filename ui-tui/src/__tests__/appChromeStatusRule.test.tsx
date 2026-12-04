@@ -114,8 +114,17 @@ describe('StatusRule model label', () => {
     // Verbatim (or not-yet-stamped) wire levels make no claim.
     expect(
       textContent(StatusRule({ ...baseProps, modelReasoningEffort: 'high', modelReasoningEffortWire: 'high' }))
-    ).toContain('opus 4.8 high')
-    expect(textContent(StatusRule({ ...baseProps, modelReasoningEffort: 'ultra' }))).toContain('opus 4.8 ultra')
+    ).toContain('opus-4.8 high')
+    expect(textContent(StatusRule({ ...baseProps, modelReasoningEffort: 'ultra' }))).toContain('opus-4.8 ultra')
+  })
+
+  it('always states the effort, including the default medium', () => {
+    expect(textContent(StatusRule({ ...baseProps, modelReasoningEffort: 'medium' }))).toContain('opus-4.8 medium')
+  })
+
+  it('shows the model key verbatim, provider prefix stripped', () => {
+    expect(textContent(StatusRule({ ...baseProps, model: 'anthropic/claude-opus-5.5' }))).toContain('claude-opus-5.5')
+    expect(textContent(StatusRule({ ...baseProps, model: 'openai-codex/gpt-6.2-sol' }))).toContain('gpt-6.2-sol')
   })
 })
 
@@ -140,17 +149,17 @@ describe('StatusRule session title', () => {
     }
   })
 
-  it('pins the named session at the far-right edge instead of the cwd label', () => {
+  it('keeps workspace and branch alongside the right-aligned title when they fit', () => {
     const element = StatusRule({
       ...baseProps,
+      cwdLabel: '~/repo/sub (feature/current)',
       sessionTitle: 'weekly-digest'
     })
 
     const rendered = textContent(element)
     const title = findElementWithText(element, 'weekly-digest')
 
-    expect(rendered).toContain('weekly-digest')
-    expect(rendered).not.toContain('~/repo')
+    expect(rendered).toMatch(/~\/repo\/sub \(feature\/current\).*weekly-digest\s*$/)
     // Regression for issue #82465: a raw, full-saturation accent-hue
     // background (e.g. #FFBF00 on DARK_SEEDS) paired with statusFg (a
     // near-white tone never designed to sit on it) rendered at roughly a
@@ -160,6 +169,20 @@ describe('StatusRule session title', () => {
     // fill elsewhere (fills are always softened, e.g. activeRow).
     expect(title?.props.backgroundColor).toBeUndefined()
     expect(title?.props.color).toBe(DEFAULT_THEME.color.accent)
+  })
+
+  it('lets workspace yield before the title, model and status on a narrow terminal', () => {
+    const rendered = textContent(StatusRule({
+      ...baseProps,
+      cols: 35,
+      cwdLabel: '~/projects/repo/sub (feature/current)',
+      sessionTitle: 'digest'
+    }))
+
+    expect(rendered).toContain('ready')
+    expect(rendered).toContain('opus-4.8')
+    expect(rendered).toContain('digest')
+    expect(rendered).not.toContain('feature/current')
   })
 })
 
@@ -281,7 +304,7 @@ describe('StatusRule session count click target', () => {
 
     // Must-keep essentials survive intact …
     expect(rendered).toContain('ready')
-    expect(rendered).toContain('opus 4.8')
+    expect(rendered).toContain('opus-4.8')
     // … while the low-value tail (session count) is dropped, not truncated.
     expect(rendered).not.toContain('3 sessions')
   })
@@ -300,7 +323,7 @@ describe('StatusRule credits notice render priority', () => {
     expect(rendered).toContain('✕ credits exhausted')
     expect(rendered).not.toContain('ready')
     // … but model + context stay visible.
-    expect(rendered).toContain('opus 4.8')
+    expect(rendered).toContain('opus-4.8')
     expect(rendered).toContain('50k')
   })
 
@@ -317,7 +340,7 @@ describe('StatusRule credits notice render priority', () => {
     // Notice must NOT render while busy.
     expect(rendered).not.toContain('⚠ 90% used')
     // Model still visible.
-    expect(rendered).toContain('opus 4.8')
+    expect(rendered).toContain('opus-4.8')
   })
 })
 
