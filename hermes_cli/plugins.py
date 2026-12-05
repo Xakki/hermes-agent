@@ -1310,8 +1310,12 @@ def _get_pre_tool_call_directive_details(
     )
     modified_args: Optional[dict[str, Any]] = None
     first_approve: Optional[tuple[Optional[str], Optional[str]]] = None  # (message, rule_key)
+    from hermes_cli.pre_tool_provenance import tracked_delivery
+    delivery = tracked_delivery.get()
     for result in hook_results:
         if not isinstance(result, dict):
+            if delivery is not None:
+                delivery.complete = False
             continue
         action = result.get("action")
         # "modify" — transform tool_input before dispatch. Processed before the block/approve gate
@@ -1322,13 +1326,19 @@ def _get_pre_tool_call_directive_details(
             if isinstance(partial, dict) and partial:
                 modified_args = {**(modified_args if modified_args is not None else
                                     (args if isinstance(args, dict) else {})), **partial}
+            elif delivery is not None and not isinstance(partial, dict):
+                delivery.complete = False
             continue
         if action not in ("block", "approve"):
+            if delivery is not None:
+                delivery.complete = False
             continue
         message = result.get("message")
         message = message if isinstance(message, str) and message else None
         # A block directive requires a message (it becomes the tool result); approve's is optional.
         if action == "block" and not message:
+            if delivery is not None:
+                delivery.complete = False
             continue
         if action == "block":
             return _PreToolCallDirective(action="block", message=message, modified_args=modified_args)
@@ -1408,6 +1418,31 @@ def _dispatch_pre_tool_call_hooks(
     block_msg = _resolve_block_from_details(
         details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
+
+
+def _dispatch_pre_tool_with_evidence(tool_name: str, args: dict, **hook_kwargs: Any):
+    from hermes_cli.pre_tool_provenance import HookDelivery, PreToolEvidence, PreToolState, args_fingerprint, tracked_delivery
+
+    original_digest = args_fingerprint(args)
+    delivery = HookDelivery(tool_name, hook_kwargs.get('tool_call_id', ''), hook_kwargs.get('turn_id', ''))
+    token = tracked_delivery.set(delivery)
+    try:
+        details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+    finally:
+        tracked_delivery.reset(token)
+    ids = {key: hook_kwargs.get(key, "") for key in ("turn_id", "tool_call_id", "session_id")}
+    block = _resolve_block_from_details(details, tool_name, **ids)
+    final_args = args if details.modified_args is None else details.modified_args
+    digest = args_fingerprint(final_args)
+    if details.action == "block" and (delivery.complete or not delivery.started):
+        state = PreToolState.VETO
+    elif not delivery.complete or original_digest is None or digest is None:
+        state = PreToolState.INCOMPLETE
+    else:
+        state = PreToolState.HUMAN_ESCROW if details.action == "approve" else PreToolState.CLEAR
+    evidence = PreToolEvidence(state, tool_name, ids['session_id'], ids['turn_id'], ids['tool_call_id'], digest,
+                               args_changed=original_digest != digest)
+    return block, final_args, evidence
 
 
 def get_pre_verify_continue_message(

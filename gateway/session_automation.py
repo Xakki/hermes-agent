@@ -4,8 +4,10 @@ Reuse the private native route envelope and FIFO, retaining nonhuman turn semant
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
 from copy import deepcopy
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 import json
 import logging
 import re
@@ -17,6 +19,10 @@ from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor as _descriptor
+
+if TYPE_CHECKING:
+    from approval.notify_lease import NotifyLease
+    from gateway.session_authority import LiveSession, SessionAuthority
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +44,107 @@ class AdmissionReplay:
 
 
 _EXISTING_ONLY = GateRefusal('not_found', field='request_id', detail='no admission of this identity exists to replay')
+
+
+def is_detached_approval_review(row):
+    return 'detached_approval_review_v1' in row['payload']
+
+
+@dataclass(frozen=True)
+class DetachedReviewTurn:
+    authority: 'SessionAuthority'
+    ref: SessionRef
+    live: 'LiveSession'
+    lease: 'NotifyLease'
+    request_id: str
+    admission_id: str
+    generation: int
+
+    def validate(self):
+        with self.live.event_stream.lock:
+            _pending_detached_review(self.authority, self.ref, self.live, self.lease, self.request_id)
+            claim = self.live.event_stream.execution
+            if (type(self.generation) is not int or claim.get('admission_id') != self.admission_id
+                    or claim.get('authority_epoch') != self.authority.epoch
+                    or claim.get('execution_generation') != self.generation
+                    or self.live.controls.review_admissions.get(self.request_id) != self.admission_id
+                    or self.authority.executing.get(self.ref.session_id) != self.generation
+                    or self.ref.session_id in self.authority.pending_stops):
+                raise AuthorityRefusal('admission_conflict')
+            self.authority.check_approval_generation(self.ref.session_id, self.generation)
+
+
+detached_review_turn: ContextVar[DetachedReviewTurn | None] = ContextVar('detached_review_turn', default=None)
+
+
+def checked_detached_review(authority, ref, live, row):
+    envelope = row['payload'].get('detached_approval_review_v1')
+    request_id = envelope.get('request_id') if type(envelope) is dict else None
+    if type(request_id) is not str or row['payload'] != {'detached_approval_review_v1': {'request_id': request_id}}:
+        raise AuthorityRefusal('admission_conflict')
+    with live.event_stream.lock:
+        registered = live.controls.detached.get(request_id)
+        if registered is None or live.controls.review_admissions.get(request_id) != row['admission_id']:
+            raise AuthorityRefusal('admission_conflict')
+        lease = registered[0]
+        _pending_detached_review(authority, ref, live, lease, request_id)
+    return DetachedReviewTurn(authority, ref, live, lease, request_id, row['admission_id'], row['generation'])
+
+
+def _pending_detached_review(authority, ref, live, lease, request_id):
+    from agent.delegation_context import is_delegated_child_context
+    from approval.gate import has_pending_local_review
+    from approval.notify_lease import NotifyLease
+    from gateway.owner_identity import same_owner
+
+    principal = live.source.user_id
+    owner = lease.local_owner if type(lease) is NotifyLease else None
+    if (is_delegated_child_context() or type(request_id) is not str or not re.fullmatch(r'[0-9a-f]{32}', request_id)
+            or ref.profile_id != authority.profile_id or authority.sessions.get(ref.session_id) is not live
+            or live.source.platform != Platform.LOCAL or ref.session_id in authority.pending_closes
+            or not principal or owner is None or owner[0] is not authority or owner[1] is not live
+            or owner[2] != principal or lease.session_key != live.route):
+        raise AuthorityRefusal('admission_conflict')
+    with live.event_stream.lock:
+        detached = live.controls.detached.get(request_id)
+        if (detached is None or detached[0] is not lease or detached[1] != principal
+                or not any('session:approve' in actor.capabilities and same_owner(principal, actor.subject)
+                           and live.event_stream.fanout.contains(authority.events.get(actor.transport_id))
+                           for actor in live.subscribers.values())
+                or not has_pending_local_review(lease, request_id)):
+            raise AuthorityRefusal('admission_conflict')
+
+
+async def admit_detached_approval_review(authority, ref, live, lease, request_id):
+    """Admit an opaque producer row, never viewer input or restart-replayable authority."""
+    from gateway.session_authority import admission_row
+    from gateway.session_runtime_workers import tracked_write
+
+    store = authority_persistence(authority)
+    created = False
+
+    def admit():
+        nonlocal created
+        authority._require_admission_open()
+        with live.event_stream.lock:
+            _pending_detached_review(authority, ref, live, lease, request_id)
+            row, created = store.admissions.admit(
+                epoch=authority.epoch, principal_id='detached-approval-review:' + ref.session_id,
+                session_id=ref.session_id, request_id='detached-approval-review:' + request_id,
+                payload={'detached_approval_review_v1': {'request_id': request_id}}, gate=authority.gate_refusal(),
+            )
+            if created:
+                live.controls.review_admissions[request_id] = row.admission_id
+        return admission_row(row)
+
+    def publish(row):
+        return authority._admitted(ref, None, row) if created else authority._receipt(row)
+
+    def schedule(receipt):
+        if created and authority.sessions.get(ref.session_id) is live:
+            authority._schedule_admitted(ref, receipt)
+
+    return await tracked_write(authority, admit, ordered=True, then=publish, after=schedule)
 
 
 def producer_identity(runner, event):

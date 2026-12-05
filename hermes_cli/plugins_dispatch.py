@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from hermes_cli.pre_tool_provenance import tracked_delivery
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -290,6 +291,14 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        delivery = tracked_delivery.get() if hook_name == "pre_tool_call" else None
+        if (delivery is not None and not delivery.started
+                and delivery.matches(kwargs.get('tool_name'), kwargs.get('tool_call_id'), kwargs.get('turn_id'))):
+            delivery.started = True
+            failed = []
+            results = self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs, failed=failed)
+            delivery.complete = not failed
+            return results
         return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
 
     def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],

@@ -670,20 +670,31 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
 
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
-    """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    """Run the original pre-tool policy, retaining private evidence for LOCAL child terminal calls."""
+    from hermes_cli.pre_tool_provenance import PreToolEvidence, PreToolState
+    ids = tool_hook_ids(agent, ref.task_id, ref.call_id)
+    tracked = False
+    if ref.name == "terminal":
+        from approval.context import get_current_session_key
+        from approval.notify_lease import is_local_review_child
+        tracked = is_local_review_child(get_current_session_key())
     try:
+        if tracked:
+            from hermes_cli.plugins import _dispatch_pre_tool_with_evidence
+            return _dispatch_pre_tool_with_evidence(ref.name, ref.args, **ids, middleware_trace=list(ref.trace))
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
         block_msg, modified_args = _dispatch_pre_tool_call_hooks(
             ref.name,
             ref.args,
-            **tool_hook_ids(agent, ref.task_id, ref.call_id),
+            **ids,
             middleware_trace=list(ref.trace),
         )
-        return block_msg, (ref.args if modified_args is None else modified_args)
+        return block_msg, (ref.args if modified_args is None else modified_args), None
     except Exception:
-        return None, ref.args
+        evidence = (PreToolEvidence(PreToolState.INCOMPLETE, ref.name, ids['session_id'], ids['turn_id'],
+                                    ids['tool_call_id'], None) if tracked else None)
+        return None, ref.args, evidence
 
 
 def _dispatch_authorized_once(
@@ -714,12 +725,13 @@ def _dispatch_authorized_once(
     # engine, registry) only through here.
     from tools.context import hosted_tool_refusal
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
+    evidence = None
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     if block_message is None:
         block_error_type = "plugin_block"
         resolve = lambda: _pre_tool_block(agent, ref)
-        block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        block_message, ref.args, evidence = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
 
@@ -761,8 +773,9 @@ def _dispatch_authorized_once(
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
+    from hermes_cli.pre_tool_provenance import pre_tool_scope
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), pre_tool_scope(evidence):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
