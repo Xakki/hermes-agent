@@ -13,6 +13,7 @@ from contextvars import ContextVar, Token
 from typing import Iterator, Mapping, MutableMapping, overload
 
 _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_context", default=False)
+_DELEGATED_CHILD_SESSION: ContextVar[str | None] = ContextVar("hermes_delegated_child_session", default=None)
 # Any in-process execution that is NOT the dispatcher-owned worker (cron jobs). Kept separate
 # so delegate_task-specific behaviour (subprocess env scrubbing, its error strings) is unchanged.
 _NON_DISPATCHER_OWNED_CONTEXT: ContextVar[bool] = ContextVar("hermes_non_dispatcher_owned_context", default=False)
@@ -31,13 +32,19 @@ def delegated_child_context(session_id: str | None = None) -> Iterator[None]:
     entered without an id must restore the parent's session ContextVar (child
     construction calls ``set_current_session_id``)."""
     token = _DELEGATED_CHILD_CONTEXT.set(True)
+    child_token = _DELEGATED_CHILD_SESSION.set(session_id)
     try:
         from gateway.session_context import scoped_current_session_id  # lazy: it calls is_delegated_child_context()
 
         with scoped_current_session_id(session_id):
             yield
     finally:
+        _DELEGATED_CHILD_SESSION.reset(child_token)
         _DELEGATED_CHILD_CONTEXT.reset(token)
+
+
+def delegated_child_session():
+    return _DELEGATED_CHILD_SESSION.get()
 
 
 def is_delegated_child_context() -> bool:

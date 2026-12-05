@@ -109,6 +109,7 @@ class CanonicalPendingPrompt(Result):
     kind: Literal['approval', 'clarify']
     prompt_id: str
     execution_generation: int
+    detached: Literal[True] | None = None  # Approval belongs to a child lease, not an execution.
     choices: list[str]
     command: str | None = None
     description: str | None = None

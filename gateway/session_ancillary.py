@@ -214,6 +214,7 @@ async def approvals(connection, ref, params, *, ack=False):
     live = authority.sessions[ref.session_id]
     with live.event_stream.lock:
         pending = [(route, prompt) for route, prompt in live.controls.pending.values() if prompt['kind'] == 'approval']
+        pending.extend((live.route, prompt) for prompt in live.controls.detached_prompts(ref.session_id))
     if ack:
         from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)

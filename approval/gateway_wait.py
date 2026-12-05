@@ -10,26 +10,69 @@ threads (parallel subagents, execute_code RPC handlers) can block concurrently
 call time.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 import hashlib
 import logging
 import threading
 import time
 import uuid
 
+from agent.delegation_context import delegated_child_session
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
+from approval.floors import DenyPolicyEvidence, DenyState
 from approval.human_wait import activity_heartbeat, human_wait_window
+from hermes_cli.pre_tool_provenance import PreToolEvidence, PreToolState
 
 logger = logging.getLogger("approval.gate")
 
 
+@dataclass(frozen=True)
+class TerminalReviewTarget:
+    """Evidence from the acquired terminal plan, not an opinion on transferability."""
+
+    command_digest: str
+    cwd: str = field(repr=False)
+    cwd_identity: tuple[int, int]
+    backend: object = field(repr=False, compare=False)
+    lease: object = field(repr=False, compare=False)
+    pre_tool: PreToolEvidence | None = field(default=None, repr=False)
+    deny_policy: DenyPolicyEvidence | None = field(default=None, repr=False)
+
+    def permits_parent_review(self) -> bool:
+        # A legacy, plan-bound request only supports parent refusal. New provenance must be determinate.
+        return (self.pre_tool is None or (self.pre_tool.state is PreToolState.CLEAR and not self.pre_tool.args_changed
+                and self.deny_policy is not None and self.deny_policy.state is DenyState.CLEAR))
+
+
+_terminal_review_target: ContextVar[TerminalReviewTarget | None] = ContextVar('terminal_review_target', default=None)
+
+
+@contextmanager
+def terminal_review_scope(target: TerminalReviewTarget | None):
+    token = _terminal_review_target.set(target)
+    try:
+        yield
+    finally:
+        _terminal_review_target.reset(token)
+
+
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
-    __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+    __slots__ = ("authority", "cancelled", "card_deny_only", "child_session_id", "data", "deadline", "event", "expired", "identity",
+                 "native_review_candidate", "observers", "owner", "parent_denial_generation", "reason", "result",
+                 "review_epoch", "settle", "terminal_target")
 
     def __init__(self, data: dict):
         self.owner = None
+        self.native_review_candidate: tuple[str, ...] | None = None
+        self.parent_denial_generation: int | None = None
+        self.review_epoch: object | None = None
+        self.terminal_target: TerminalReviewTarget | None = None
+        self.child_session_id: str | None = None
+        self.deadline = None
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
@@ -58,6 +101,10 @@ class _ApprovalEntry:
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
 
+    def canonical_pending(self):
+        return (self.deadline is not None and self.owner.active and not self.event.is_set()
+                and time.monotonic() < self.deadline)
+
 
 def _identity_digest(text) -> str:
     return hashlib.sha256(str(text).encode("utf-8", "surrogatepass")).hexdigest()
@@ -75,7 +122,7 @@ def _same_answerers(leader: dict, follower: dict) -> bool:
 
 
 def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
-                timeout_s: int | None = None) -> str:
+                timeout_s: int | None = None, deadline: float | None = None) -> str:
     """Wait on *event* until it fires, the turn is interrupted, or approvals.timeout
     elapses; returns ``"set"`` | ``"interrupted"`` | ``"timeout"``. Polls in ~1s
     slices so activity heartbeats reach the agent's inactivity tracker every ~10s —
@@ -88,7 +135,8 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     per-thread interrupt-cause channel (``get_interrupt_reason()``, a trusted fixed
     category), never inferred from message text, so the caller can report a
     withdrawn prompt without inventing a user refusal."""
-    deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
+    if deadline is None:
+        deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
     heartbeat = activity_heartbeat("waiting for user approval")
     with human_wait_window(session_key):
         while True:
@@ -129,6 +177,8 @@ def _finish(payload: dict, resolved: bool, choice: str | None, reason, **extra) 
 
 def _hook_choice(resolved: bool, choice: str | None, extra: dict) -> str:
     """Observer-facing outcome of a wait: the choice, else ``cancelled`` / ``timeout``."""
+    if extra.get("parent_model_denied"):
+        return "model_denied"
     if extra.get("cancelled"):
         return "cancelled"
     return (choice or "timeout") if resolved else "timeout"
@@ -167,7 +217,8 @@ def _await_coalesced_leader(session_key: str, leader, payload: dict):
 
 
 def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *, surface: str = "gateway",
-                            identity: str | None = None) -> dict:
+                            identity: str | None = None, native_review_candidate: tuple[str, ...] | None = None,
+                            review_epoch: object | None = None) -> dict:
     """Enqueue *approval_data*, notify the user, and block until resolved or timed
     out. Shared by the terminal command guard, the execute_code guard, the plugin
     escalation gate, and MCP elicitation. Returns ``{"resolved", "choice",
@@ -201,9 +252,22 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
     entry.owner = owner
+    target = _terminal_review_target.get()
+    if (review_epoch is not None and owner is not None
+            and owner.owns_local_review() and target is not None and target.lease is owner
+            and target.command_digest == entry.identity):
+        # Internal evidence only; never included in a prompt, hook, or human receipt.
+        entry.terminal_target = target
+        if native_review_candidate is not None and target.permits_parent_review():
+            entry.native_review_candidate = native_review_candidate
+            entry.child_session_id = delegated_child_session()
+            entry.review_epoch = review_epoch
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
+    canonical_only = owner is not None and owner.canonical_only
+    if canonical_only:
+        entry.deadline = time.monotonic() + max(timeout_s, 0)
 
     def _enqueue() -> None:
         register_prepared_approval(session_key, entry)
@@ -216,7 +280,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     while True:
         with _approval._lock:
             leader = None
-            if not preparing_terminal_approval():
+            if not canonical_only and not preparing_terminal_approval():
                 leader = next((e for e in _approval._gateway_queues.get(session_key, [])
                                if e.owner is owner and e.identity == entry.identity
                                and list(e.data.get("pattern_keys") or []) == keys
@@ -236,6 +300,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         nothing was pending instead of being acked "ok" while the agent denies)."""
         with _approval._lock:
             choice = entry.result
+            committed = choice is not None or entry.parent_denial_generation is not None
             queue = _approval._gateway_queues.get(session_key, [])
             if entry in queue:
                 queue.remove(entry)
@@ -243,7 +308,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 _approval._gateway_queues.pop(session_key, None)
             settle, entry.settle = entry.settle, None
             observers, entry.observers = entry.observers, []
-            if choice is None and state in ("timeout", "notify_failed"):
+            if not committed and state in ("timeout", "notify_failed"):
                 # Coalesced followers block on this event: wake them with the leader's outcome rather than
                 # leaving them waiting their own full timeout on a prompt that no longer exists.
                 entry.expired = state == "timeout"
@@ -254,10 +319,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             # ``request.cancel`` carries a RequestCancelReason: a choice committed from another surface is
             # ``resolved``; a withdrawn entry (woken with no choice — session torn down, turn ended, client
             # cannot answer) is ``session_closed``; never the raw poll-state token "set".
-            if state == "timeout" and choice is not None:
+            if state == "timeout" and committed:
                 reason = "resolved"
             elif state == "set":
-                reason = "resolved" if choice is not None else "session_closed"
+                reason = "resolved" if committed else "session_closed"
             else:
                 reason = state
             for callback in ([settle] if settle is not None else []) + observers:
@@ -288,7 +353,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
-        state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
+        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, deadline=entry.deadline,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":
@@ -296,6 +361,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             entry.cancelled = cancelled
             entry.event.set()
         choice = _drop_entry(state)
+        if entry.parent_denial_generation is not None:
+            # An atomic first settlement, not a human response or a legacy grant choice.
+            human.outcome = "model_denied"
+            return _finish(payload, True, None, None, parent_model_denied=True)
         if state == "interrupted":
             # Our own decision stays a fail-closed deny.
             choice = "deny"

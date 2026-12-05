@@ -169,6 +169,21 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
+def merge_config_overlay(expanded: dict, *, normalize, expand, merge, strict: bool = False) -> tuple[dict, dict]:
+    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
+    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
+    a managed literal: managed values expand only against the process environment. This
+    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
+    (docs/design/managed-scope.md §4.1)."""
+    managed_config = load_managed_config(strict=True) if strict else load_managed_config()
+    if not managed_config:
+        return expanded, managed_config
+    # The same bare-model rule as managed_scope.apply_managed_overlay.
+    expanded, managed_normalized = promote_bare_models(
+        expanded, normalize(managed_config))
+    return merge(expanded, expand(managed_normalized)), managed_config
+
+
 def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 

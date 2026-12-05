@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Dict, Any, Literal, Optional, List, Tuple, Set
 
@@ -1848,11 +1849,12 @@ def load_config() -> dict[str, Any]:
     return _load_config_impl(want_deepcopy=True)
 
 
-def load_config_readonly() -> dict[str, Any]:
+def load_config_readonly(*, strict: bool = False) -> dict[str, Any]:
     """``load_config()`` without the defensive deepcopy (~half of the 265us cache-hit cost).
     **Mutating the returned dict (or any nested structure) corrupts the in-process cache for
-    every subsequent caller** — only for code paths that never write to the result."""
-    return _load_config_impl(want_deepcopy=False)
+    every subsequent caller** — only for code paths that never write to the result.
+    Strict policy readers require fresh user and managed reads, not cached fallback data."""
+    return _load_config_impl(want_deepcopy=False, strict=strict)
 
 
 def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
@@ -2036,19 +2038,8 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     return lkg_copy
 
 
-def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], Any]:
-    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
-    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
-    a managed literal: managed values expand only against the process environment. This
-    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
-    (docs/design/managed-scope.md §4.1)."""
-    managed_config = managed_scope.load_managed_config()
-    if not managed_config:
-        return expanded, managed_config
-    # The same bare-model rule as managed_scope.apply_managed_overlay.
-    expanded, managed_normalized = managed_scope.promote_bare_models(
-        expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+_merge_managed_overlay = partial(managed_scope.merge_config_overlay, normalize=_normalize_root_model_keys,
+                                 expand=_expand_env_vars, merge=_deep_merge)
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -2079,9 +2070,11 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
 
 
 @one_override_scope_per_read
-def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
+def _load_config_impl(*, want_deepcopy: bool, strict: bool = False) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
+        if strict:
+            raise ValueError("A worker snapshot is not current policy")
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
 
@@ -2092,7 +2085,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     try:
         config_path = get_config_path()
         path_key = f"{config_path}\0ignored" if ignored else str(config_path)
-        if path_key in _LOAD_CONFIG_CACHE:
+        if not strict and path_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
@@ -2109,7 +2102,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         user_sig, cache_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
 
-        hit = _load_config_cache_hit(path_key, cache_sig)
+        hit = None if strict else _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
             return copy.deepcopy(hit) if want_deepcopy else hit
 
@@ -2134,8 +2127,11 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 # next edit breaks the YAML (see _last_known_good_fallback). backup_config() skips
                 # byte-identical repeats and keeps a bounded count, so steady-state loads cost one stat.
                 from hermes_cli.config_backups import backup_config
-                backup_config(config_path, "good")
+                if not strict:
+                    backup_config(config_path, "good")
             except Exception as e:
+                if strict:
+                    raise
                 lkg_copy = _last_known_good_fallback(config_path, path_key, cache_sig, e)
                 if lkg_copy is not None:
                     return copy.deepcopy(lkg_copy) if want_deepcopy else lkg_copy
@@ -2148,7 +2144,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 return copy.deepcopy(fallback) if want_deepcopy else fallback
 
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized), strict=strict)
+        if strict:
+            return expanded
         _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded)
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:

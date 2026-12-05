@@ -7,7 +7,49 @@ rendered through the adapter that answers that chat when the prompt is raised (t
 resolver), never through the finished turn's stream or typing state, and never projected onto its
 canonical execution generation, which has settled by then and would refuse it.
 """
+from contextvars import Context
+import logging
+
+from approval.notify_lease import current
+from gateway.config import Platform
+from gateway.session_ingress import owner_viewer_turn
 from gateway.turn_context import TurnContext
+from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
+
+
+def _schedule_detached_review(loop, authority, session_id, live, lease, request_id):
+    from approval.gate import has_pending_local_review
+
+    if loop is None or lease is None or not has_pending_local_review(lease, request_id):
+        return
+
+    async def admit():
+        from gateway.session_automation import admit_detached_approval_review
+        from gateway.session_contract import SessionRef
+        from gateway.session_ingress import _execution_scope
+
+        try:
+            with await _execution_scope(authority, None):
+                await admit_detached_approval_review(
+                    authority, SessionRef(authority.profile_id, session_id), live, lease, request_id)
+        except AuthorityRefusal:
+            # The human prompt can settle or lose its owner before the FIFO write.
+            return
+        except Exception as exc:
+            logger.exception('Detached approval review admission failed (%s)', type(exc).__name__,
+                             exc_info=(RuntimeError, RuntimeError('private admission failed'), exc.__traceback__))
+
+    def enqueue():
+        from gateway.session_runtime_workers import track_mutation
+        track_mutation(authority, admit())
+
+    try:
+        # The child thread's context is not authority for the successor (nor is the old viewer turn).
+        loop.call_soon_threadsafe(enqueue, context=Context())
+    except RuntimeError:
+        logger.debug('Detached approval review loop is closed')
 
 
 def approval_transport(turn):
@@ -38,10 +80,23 @@ def approval_transport(turn):
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
 
-    # Only a chat platform can show a prompt once the turn is gone. API/webhook runs answer through
-    # their own run, and a local viewer's prompts ride the turn's canonical stream: publishing no
-    # transport there makes a later child request fail closed instead of parking where nobody looks.
-    platform = getattr(getattr(ctx.source, "platform", None), "value", "")
-    if str(platform or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
+    platform = getattr(ctx.source, "platform", None)
+    if platform == Platform.LOCAL and turn._approval_owner is not None:
+        authority, session_id, generation = turn._approval_owner
+        live = authority.sessions[session_id]
+        route = ctx.session_key
+        principal = live.source.user_id
+
+        def local_background_notify(data):
+            lease = current(route)
+            live.controls.register_detached(authority, session_id, live, principal, generation, lease, data)
+            _schedule_detached_review(origin._loop_for_step, authority, session_id, live, lease, data['request_id'])
+
+        notify.background_notify = local_background_notify
+        notify.canonical_background = True
+        admission = owner_viewer_turn.get()
+        if admission is not None and admission[0] is live and admission[1:] == (principal, generation):
+            notify.local_background_owner = (authority, live, principal)
+    elif str(getattr(platform, "value", "") or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
         notify.background_notify = background_notify
     return notify
