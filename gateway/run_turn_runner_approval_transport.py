@@ -38,7 +38,8 @@ def _schedule_detached_review(loop, authority, session_id, live, lease, request_
             # The human prompt can settle or lose its owner before the FIFO write.
             return
         except Exception as exc:
-            logger.warning('Detached approval review admission failed (%s)', type(exc).__name__)
+            logger.exception('Detached approval review admission failed (%s)', type(exc).__name__,
+                             exc_info=(RuntimeError, RuntimeError('private admission failed'), exc.__traceback__))
 
     def enqueue():
         from gateway.session_runtime_workers import track_mutation

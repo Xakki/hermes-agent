@@ -21,6 +21,8 @@ from typing import Any, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.redact import redact_approval_display
+from gateway.session_finite import unattended_turn
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -454,7 +456,6 @@ def _yolo_active() -> bool:
     (session-scoped). Hardline / deny-rule floors run BEFORE this everywhere."""
     if _YOLO_MODE_FROZEN or is_current_session_yolo_enabled():
         return True
-    from gateway.session_finite import unattended_turn
     return unattended_turn()
 
 
@@ -1085,6 +1086,25 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
+def _await_human_gateway_decision(session_key, notify_cb, data, command, native_review_candidate, review_epoch):
+    if native_review_candidate is not None and redact_approval_display(command, force=True) == command:
+        return _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command,
+                                       native_review_candidate=native_review_candidate, review_epoch=review_epoch)
+    return _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
+
+
+def _gateway_nonhuman_refusal(spec: _GateSpec, decision: dict, pattern_key: str, description: str) -> dict | None:
+    if decision.get("notify_failed"):
+        return _denied(spec.notify_failed, pattern_key=pattern_key,
+                       description=description, outcome="notify_failed", noun=spec.noun)
+    if decision.get("parent_model_denied"):
+        refusal = _denied("BLOCKED: The owning parent agent declined this exact command. Do not retry.",
+                          pattern_key=pattern_key, description=description, outcome="model_denied",
+                          noun=spec.noun, approval_provenance="owning_parent_model")
+        return {**refusal, "user_summary": "The parent agent declined the command; it did not run."}
+    return None
+
+
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
@@ -1100,8 +1120,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
     """
-    from agent.redact import redact_approval_display
-
     smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
     if smart and not manual_only:
@@ -1179,19 +1197,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             }
             if smart_denied:
                 data["smart_denied"] = True
-            if native_review_candidate is not None and redact_approval_display(command, force=True) == command:
-                decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command,
-                                                   native_review_candidate=native_review_candidate, review_epoch=review_epoch)
-            else:
-                decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
-            if decision.get("notify_failed"):
-                return _denied(spec.notify_failed, pattern_key=pattern_key,
-                               description=description, outcome="notify_failed", noun=spec.noun)
-            if decision.get("parent_model_denied"):
-                refusal = _denied("BLOCKED: The owning parent agent declined this exact command. Do not retry.",
-                                  pattern_key=pattern_key, description=description, outcome="model_denied",
-                                  noun=spec.noun, approval_provenance="owning_parent_model")
-                return {**refusal, "user_summary": "The parent agent declined the command; it did not run."}
+            decision = _await_human_gateway_decision(
+                session_key, notify_cb, data, command, native_review_candidate, review_epoch,
+            )
+            if (refusal := _gateway_nonhuman_refusal(spec, decision, pattern_key, description)) is not None:
+                return refusal
             # Consent contract: silence is NOT consent, and an explicit deny is a hard
             # halt — both produce a BLOCKED outcome. ``/deny <reason>`` free text is
             # relayed verbatim so the agent can adapt rather than only hearing "denied".
@@ -1506,7 +1516,6 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
 # --- Combined pre-exec guard (floors + dangerous command detection) ------------------------------------------------
 
 def _command_yolo_policy(session_key: str, approval_mode: str) -> tuple[bool, object | None]:
-    from gateway.session_finite import unattended_turn
 
     if approval_mode == "off" or _YOLO_MODE_FROZEN or unattended_turn():
         return True, None

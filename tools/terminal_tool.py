@@ -40,7 +40,11 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 
 from tools.registry import tool_error
-from approval.floors import read_native_deny_policy
+from agent.redact import redact_approval_display
+from approval.context import _approval_session_id, _approval_tool_call_id, _approval_turn_id
+from approval.floors import native_deny_evidence
+from hermes_cli.config_policy import read_native_deny_rules
+from terminal_backends.local import LocalEnvironment
 from approval.gateway_wait import TerminalReviewTarget, _identity_digest, terminal_review_scope
 from approval.notify_lease import current as current_approval_lease, is_local_review_child
 from hermes_cli.pre_tool_provenance import PreToolState, original_pre_tool, terminal_pre_tool, terminal_pre_tool_scope
@@ -142,7 +146,7 @@ def _container_profile() -> str:
 
 
 from approval.gate import (
-    check_all_command_guards as _check_all_guards_impl,
+    check_all_command_guards as _check_all_guards_impl, is_session_yolo_enabled,
 )
 
 
@@ -1506,7 +1510,6 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     """An explicit ``workdir`` the model named is never swapped for a parent: a typo would run
     ``rm -f ./*`` one level up. Only a cwd the session inherited falls back (``_usable_cwd``);
     sandbox wrappers refuse it themselves (``execute(allow_cwd_fallback=False)``)."""
-    from terminal_backends.local import LocalEnvironment
     if not isinstance(env, LocalEnvironment):
         return
     _, fallback = env._usable_cwd(workdir)
@@ -1549,10 +1552,6 @@ def _pre_exec_block(
 def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir) -> TerminalReviewTarget | None:
     if plan.env_type != "local" or not is_local_review_child(session_key):
         return None
-    from approval.gate import is_session_yolo_enabled
-    from terminal_backends.local import LocalEnvironment
-    from agent.redact import redact_approval_display
-
     lease = current_approval_lease(session_key)
     if type(env) is not LocalEnvironment or lease is None or not is_session_yolo_enabled(session_key):
         return None
@@ -1569,7 +1568,7 @@ def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir
     if not stat.S_ISDIR(info.st_mode) or not os.access(cwd, os.X_OK):
         return None
     pre_tool = terminal_pre_tool.get()
-    deny_policy = read_native_deny_policy(command) if pre_tool is not None else None
+    deny_policy = native_deny_evidence(command, read_native_deny_rules()) if pre_tool is not None else None
     return TerminalReviewTarget(_identity_digest(command), cwd, (info.st_dev, info.st_ino), env, lease, pre_tool, deny_policy)
 
 
@@ -1814,8 +1813,6 @@ TERMINAL_SCHEMA = {
 
 
 def _handle_terminal(args, **kw):
-    from approval.context import _approval_session_id, _approval_tool_call_id, _approval_turn_id
-
     evidence = original_pre_tool.get()
     if evidence is not None and not evidence.matches("terminal", args, session_id=_approval_session_id.get(),
                                                        turn_id=_approval_turn_id.get(), call_id=_approval_tool_call_id.get()):

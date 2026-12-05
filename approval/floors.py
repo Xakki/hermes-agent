@@ -54,18 +54,11 @@ class DenyPolicyEvidence:
     pattern: str | None = None
 
 
-def read_native_deny_policy(command: str) -> DenyPolicyEvidence:
-    """Use current merged policy without legacy fallback for a native review candidate."""
-    from hermes_cli.config import load_config_readonly
-    from hermes_cli.config_backend import ConfigBackendUnavailable
-
-    try:
-        rules = load_config_readonly(strict=True).get("approvals", {}).get("deny", [])
-        if not isinstance(rules, list) or any(type(rule) is not str for rule in rules):
-            return DenyPolicyEvidence(DenyState.READ_ERROR)
-    except (Exception, ConfigBackendUnavailable):
+def native_deny_evidence(command: str, rules: list[str] | None) -> DenyPolicyEvidence:
+    """Classify a command only from a successfully read, validated deny policy."""
+    if rules is None:
         return DenyPolicyEvidence(DenyState.READ_ERROR)
-    return _scan_user_deny(command, [rule.strip() for rule in rules if rule.strip()])
+    return _scan_user_deny(command, rules)
 
 
 def _scan_user_deny(command: str, globs: list[str]) -> DenyPolicyEvidence:

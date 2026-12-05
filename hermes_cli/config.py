@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from typing import Dict, Any, Literal, Optional, List, Tuple, Set
 
@@ -2037,19 +2038,8 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     return lkg_copy
 
 
-def _merge_managed_overlay(expanded: dict[str, Any], *, strict: bool = False) -> tuple[dict[str, Any], Any]:
-    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
-    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
-    a managed literal: managed values expand only against the process environment. This
-    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
-    (docs/design/managed-scope.md §4.1)."""
-    managed_config = managed_scope.load_managed_config(strict=True) if strict else managed_scope.load_managed_config()
-    if not managed_config:
-        return expanded, managed_config
-    # The same bare-model rule as managed_scope.apply_managed_overlay.
-    expanded, managed_normalized = managed_scope.promote_bare_models(
-        expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+_merge_managed_overlay = partial(managed_scope.merge_config_overlay, normalize=_normalize_root_model_keys,
+                                 expand=_expand_env_vars, merge=_deep_merge)
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:

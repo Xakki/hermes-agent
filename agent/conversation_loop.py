@@ -39,6 +39,7 @@ from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTi
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_detached_review import run_private_approval_iteration
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1617,154 +1618,6 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     return None
 
 
-_PRIVATE_DELEGATE_REVIEW_SCHEMA = {
-    'type': 'function',
-    'function': {
-        'name': 'delegate_task',
-        'description': 'List the one pending detached child request, or deny that exact request. Never grants execution.',
-        'parameters': {'type': 'object', 'additionalProperties': False, 'required': ['action'], 'properties': {
-            'action': {'type': 'string', 'enum': ['list', 'review']},
-            'request_id': {'type': 'string', 'description': 'For review, the exact request_id from list.'},
-            'child_session_id': {'type': 'string', 'description': 'For review, the exact child_session_id from list.'},
-            'choice': {'type': 'string', 'enum': ['deny'], 'description': 'Required for review; never grants execution.'},
-        }},
-    },
-}
-
-
-def _scope_private_review_request(agent, kwargs, note, dispatch, list_replay, *, codex):
-    from copy import deepcopy
-
-    if codex:
-        from agent.model_metadata import strip_codex_context_variant_suffix
-
-        items = kwargs.get('input')
-        if (type(items) is not list or kwargs.get('model') != strip_codex_context_variant_suffix(agent.model)
-                or kwargs.get('store') is not False or kwargs.get('previous_response_id') is not None
-                or any(key in (kwargs.get('extra_body') or {}) for key in (
-                    'model', 'input', 'tools', 'tool_choice', 'parallel_tool_calls', 'store', 'stream', 'previous_response_id',
-                ))):
-            return False
-        # Responses drops chat developer rows. Insert only our checked note after the normal
-        # history codec, before the ephemeral list pair if this is the second request.
-        at = len(items)
-        if list_replay:
-            if len(items) < 2 or [item.get('type') for item in items[-2:]] != ['function_call', 'function_call_output']:
-                return False
-            at -= 2
-        kwargs['input'] = [*items[:at], {'type': 'message', 'role': 'developer', 'content': [
-            {'type': 'input_text', 'text': note['content']},
-        ]}, *items[at:]]
-    elif not kwargs.get('messages') or kwargs['messages'][-1] != note:
-        return False
-
-    if dispatch is not None:
-        if not any((tool.get('name') if codex else tool.get('function', {}).get('name')) == 'delegate_task'
-                   for tool in kwargs.get('tools', [])):
-            return False
-        scoped_tools = [deepcopy(_PRIVATE_DELEGATE_REVIEW_SCHEMA)]
-        if codex:
-            kwargs['tools'] = agent._get_transport().convert_tools(scoped_tools)
-            kwargs['tool_choice'] = {'type': 'function', 'name': 'delegate_task'}
-            kwargs['parallel_tool_calls'] = False
-        else:
-            kwargs['tools'] = scoped_tools
-            kwargs['tool_choice'] = {'type': 'function', 'function': {'name': 'delegate_task'}}
-            if list_replay:
-                kwargs['messages'] = [*kwargs['messages'], *list_replay]
-    elif kwargs.get('tools'):
-        kwargs['tool_choice'] = 'none'
-    return True
-
-
-def _run_private_approval_iteration(agent, s: _LoopState, marker, validate, dispatch, blocked: bool,
-                                    *, list_replay=None) -> dict:
-    """Use the normal request phases, with at most one transient list result and one exact decision."""
-    from agent import relay_llm
-    from agent.prompt_cache_lifecycle import session_totals_lock
-    from agent.turn_usage import add_session_usage
-    from agent.usage_pricing import normalize_usage
-
-    result = {'final_response': '', 'messages': s.messages, 'api_calls': 0, 'completed': False, 'failed': True,
-              'turn_exit_reason': 'private_approval_input_refused'}
-    codex = agent.api_mode == 'codex_responses' and agent.provider == 'openai-codex' and agent._is_codex_backend()
-    if blocked or not (agent.api_mode == 'chat_completions' or codex) or agent.provider == 'moa' or agent._interrupt_requested:
-        return result
-    if agent._has_pending_redirect() or not agent.iteration_budget.consume():
-        return result
-    request_id = None
-    try:
-        s.request_logger = getattr(agent, 'logger', None) or logger
-        _run_phase(assemble_api_request, agent, s)
-        limit = getattr(agent, 'context_length', 0)
-        if limit and s.request_pressure_tokens >= limit:
-            return result
-        s.api_call_count = agent._api_call_count = 2 if list_replay else 1
-        request_id = s.api_request_id = agent._current_api_request_id = f'{s.turn_id}:api:{s.api_call_count}'
-        s.api_start_time, s._retry, s.max_retries = time.time(), TurnRetryState(), 1
-        note = marker.wire_note()
-        if not s.api_messages or s.api_messages[-1] != note:
-            return result
-        if codex and list_replay:
-            s.api_messages = [*s.api_messages, *list_replay]
-        _run_phase(build_api_request, agent, s)
-        if not _scope_private_review_request(agent, s.api_kwargs, note, dispatch, list_replay, codex=codex):
-            return result
-        validate()
-        if agent._interrupt_requested or agent._has_pending_redirect():
-            return result
-        result['api_calls'] = s.api_call_count
-        if _run_phase(perform_api_call, agent, s).action == 'break':
-            return result
-        response = agent._get_transport().normalize_response(s.response)
-        if (usage := getattr(s.response, 'usage', None)) is not None:
-            usage = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode)
-            # The private wire note has no durable position: do not create a history usage anchor for it.
-            with session_totals_lock(agent):
-                add_session_usage(agent, usage, prompt_tokens=usage.prompt_tokens,
-                                  completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
-        validate()
-        if dispatch is not None:
-            if response.finish_reason != 'tool_calls' or len(response.tool_calls) != 1:
-                return result
-            call = response.tool_calls[0]
-            if (call.name != 'delegate_task' or type(call.id) is not str or not 1 <= len(call.id) <= 256
-                    or type(call.arguments) is not str or len(call.arguments) > 2048):
-                return result
-            args = json.loads(call.arguments)
-            if type(args) is not dict or (list_replay and args.get('action') != 'review'):
-                return result
-            receipt = dispatch(args)
-            if receipt is None:
-                return result
-            if args == {'action': 'list'}:
-                replay = [
-                    {'role': 'assistant', 'content': None, 'tool_calls': [{'id': call.id, 'type': 'function',
-                        'function': {'name': 'delegate_task', 'arguments': '{"action":"list"}'}}]},
-                    {'role': 'tool', 'tool_call_id': call.id, 'content': json.dumps(receipt)},
-                ]
-                relay_llm.complete_logical_call(request_id, outcome='success')
-                request_id = None
-                followup = _run_private_approval_iteration(agent, s, marker, validate, dispatch, blocked,
-                                                           list_replay=replay)
-                followup['api_calls'] = max(result['api_calls'], followup['api_calls'])
-                return followup
-            if receipt.get('outcome') == 'model_denied':
-                result.update(completed=True, failed=False, turn_exit_reason='private_approval_input_completed')
-            return result
-        if response.tool_calls or response.finish_reason != 'stop' or not isinstance(response.content, str):
-            return result
-        result.update(completed=True, failed=False, final_response=response.content,
-                      turn_exit_reason='private_approval_input_completed')
-        return result
-    except Exception:
-        # Do not retry/fail over through a recovery path that assumes this is a user turn.
-        return result
-    finally:
-        if request_id and result['api_calls']:
-            relay_llm.complete_logical_call(request_id, outcome='success' if result['completed'] else 'failed')
-
-
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
     return finalize_turn(agent, **{
@@ -1778,6 +1631,8 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     veto finalizes with no inference request (the block message closes the transcript pair);
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
+    if (private := _private_approval_input(agent)) is not None:
+        return run_private_approval_iteration(agent, s, *private, blocked=bool(block_message), run_phase=_run_phase)
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
@@ -1901,8 +1756,6 @@ def _run_conversation_turn(
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
-    if (private := _private_approval_input(agent)) is not None:
-        return _run_private_approval_iteration(agent, s, *private, blocked=bool(_ctx.plugin_block_message))
     if (early_result := _turn_without_loop(agent, s, _ctx.plugin_block_message)) is not None:
         return early_result
 
