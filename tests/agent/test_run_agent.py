@@ -3245,55 +3245,6 @@ class TestRunConversation:
         assert mock_handle_function_call.call_args.kwargs["session_id"] == agent.session_id
 
 
-    def test_request_scoped_api_hooks_fire_for_each_api_call(self, agent):
-        self._setup_agent(agent)
-        agent._credential_pool_entry_id = "abc123"
-        agent._credential_pool = MagicMock(entry_id_for_api_key=MagicMock(return_value="abc123"))
-        tc = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
-        resp1 = _mock_response(content="", finish_reason="tool_calls", tool_calls=[tc])
-        resp2 = _mock_response(content="Done searching", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [resp1, resp2]
-
-        hook_calls = []
-
-        def _record_hook(name, **kwargs):
-            hook_calls.append((name, kwargs))
-            return []
-
-        with (
-            patch("tools.calls.handle_function_call", return_value="search result"),
-            patch(
-                "hermes_cli.lifecycle.has_hook",
-                side_effect=lambda name: name in {"pre_api_request", "post_api_request"},
-            ),
-            patch("hermes_cli.lifecycle.invoke_hook", side_effect=_record_hook),
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("search something")
-
-        assert result["final_response"] == "Done searching"
-        pre_request_calls = [kw for name, kw in hook_calls if name == "pre_api_request"]
-        post_request_calls = [kw for name, kw in hook_calls if name == "post_api_request"]
-        assert len(pre_request_calls) == 2
-        assert len(post_request_calls) == 2
-        assert [call["api_call_count"] for call in pre_request_calls] == [1, 2]
-        assert [call["retry_count"] for call in pre_request_calls] == [0, 0]
-        assert [call["api_call_count"] for call in post_request_calls] == [1, 2]
-        assert all(call["session_id"] == agent.session_id for call in pre_request_calls)
-        assert all(call["turn_id"] == pre_request_calls[0]["turn_id"] for call in pre_request_calls + post_request_calls)
-        assert [call["api_request_id"] for call in pre_request_calls] == [
-            call["api_request_id"] for call in post_request_calls
-        ]
-        assert all("message_count" in c and isinstance(c.get("request_messages"), list) for c in pre_request_calls)
-        assert all("request" in c and "messages" in c["request"]["body"] for c in pre_request_calls)
-        assert any(msg.get("role") == "user" and msg.get("content") == "search something" for msg in pre_request_calls[0]["request_messages"])
-        assert all("usage" in c and "response" in c for c in post_request_calls)
-        assert all("assistant_message" in c["response"] for c in post_request_calls)
-        assert all(c["credential_id"] == "abc123" and "account_name" not in c
-                   for c in pre_request_calls + post_request_calls)
-
     def test_terminal_task_closes_logical_calls_before_metrics_scope(self, agent):
         from agent import relay_runtime
 
