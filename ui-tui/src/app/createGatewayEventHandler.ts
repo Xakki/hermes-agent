@@ -44,6 +44,7 @@ import {
 import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
+import { closeNextAction, handleNextActionEvent } from './nextAction.js'
 import { getOverlayState, patchOverlayState, SENSITIVE_PROMPTS } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
@@ -1186,25 +1187,23 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
-  // Shared-control settles and the skills.changed catalog refetch need no per-event state.
-  const handledBeforeSwitch = (ev: AnyGatewayEvent) =>
-    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+  const handledBeforeSwitch = (ev: AnyGatewayEvent, sid: string | null) =>
+    settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog) || handleNextActionEvent(ev, sid, rpc, sys)
 
   return (ev: AnyGatewayEvent) => {
-    const sid = getUiState().sid
+    const { sid, info: current } = getUiState()
 
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
       return
     }
 
-    const current = getUiState().info
     const genericError = isGenericErrorEvent(ev)
 
     if (fenceLifecycleEvent(ev, current, genericError)) {
       return
     }
 
-    if (handledBeforeSwitch(ev)) {
+    if (handledBeforeSwitch(ev, sid)) {
       return
     }
 
@@ -1311,6 +1310,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'message.start':
+        closeNextAction()
         resetAgentsNudgeTurnState()
         turnController.startMessage()
 
