@@ -35,10 +35,11 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
-from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, _private_approval_input, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import TurnRetryState
+from agent.turn_detached_review import run_private_approval_iteration
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1632,6 +1633,8 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     veto finalizes with no inference request (the block message closes the transcript pair);
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
+    if (private := _private_approval_input(agent)) is not None:
+        return run_private_approval_iteration(agent, s, *private, blocked=bool(block_message), run_phase=_run_phase)
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
@@ -1888,7 +1891,8 @@ def run_conversation(
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
-    _close_durable_failed_turn(agent, result)
+    if _private_approval_input(agent) is None:
+        _close_durable_failed_turn(agent, result)
     return result
 
 

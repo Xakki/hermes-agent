@@ -10,16 +10,28 @@ see.
 from contextvars import ContextVar
 from weakref import WeakSet
 
+from agent.delegation_context import is_delegated_child_context
+from hermes_constants import hermes_home_key
+
 _current = ContextVar("approval_notify_lease", default=None)
 _leases = WeakSet()  # Guarded by approval._lock; does not keep completed workers alive.
 
 
 class NotifyLease:
-    def __init__(self, session_key, callback, *, canonical_only=False):
+    def __init__(self, session_key, callback, *, canonical_only=False, local_owner=None):
         self.session_key = session_key
         self.callback = callback
         self.canonical_only = canonical_only
+        self.local_owner = local_owner
+        self.dispatch_home = hermes_home_key() if local_owner is not None else None
         self.active = True
+
+    def owns_local_review(self):
+        if not self.canonical_only or self.local_owner is None or hermes_home_key() != self.dispatch_home:
+            return False
+        authority, live, principal = self.local_owner
+        return (authority.sessions.get(live.source.chat_id) is live and live.source.user_id == principal
+                and live.route == self.session_key)
 
     def _target_locked(self):
         """The lease's own transport. A surface that published none (CLI, TUI, ACP) keeps main's
@@ -71,7 +83,8 @@ def acquire(session_key):
         # Only a transport built to outlive its turn is kept; a turn-scoped callback is not.
         notify = approval._gateway_notify_cbs.get(session_key)
         lease = NotifyLease(session_key, getattr(notify, "background_notify", None),
-                            canonical_only=getattr(notify, "canonical_background", False) is True)
+                            canonical_only=getattr(notify, "canonical_background", False) is True,
+                            local_owner=getattr(notify, "local_background_owner", None))
         _leases.add(lease)
         return lease
 
@@ -104,6 +117,12 @@ def stranded_denial(session_key, is_gateway, noun, pattern_key, description):
 def current(session_key):
     lease = _current.get()
     return lease if lease is not None and lease.session_key == session_key else None
+
+
+def is_local_review_child(session_key):
+    lease = current(session_key)
+    # Once enrolled at dispatch, loss of the owner must not restore the implicit bypass.
+    return is_delegated_child_context() and lease is not None and lease.canonical_only and lease.local_owner is not None
 
 
 def run(lease, fn):

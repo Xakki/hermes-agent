@@ -22,10 +22,11 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 import json
 import logging
 import os
+import stat
 import time
 import threading
 import atexit
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,14 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 
 from tools.registry import tool_error
+from agent.redact import redact_approval_display
+from approval.context import _approval_session_id, _approval_tool_call_id, _approval_turn_id
+from approval.floors import native_deny_evidence
+from hermes_cli.config_policy import read_native_deny_rules
+from terminal_backends.local import LocalEnvironment
+from approval.gateway_wait import TerminalReviewTarget, _identity_digest, terminal_review_scope
+from approval.notify_lease import current as current_approval_lease, is_local_review_child
+from hermes_cli.pre_tool_provenance import PreToolState, original_pre_tool, terminal_pre_tool, terminal_pre_tool_scope
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
@@ -137,7 +146,7 @@ def _container_profile() -> str:
 
 
 from approval.gate import (
-    check_all_command_guards as _check_all_guards_impl,
+    check_all_command_guards as _check_all_guards_impl, is_session_yolo_enabled,
 )
 
 
@@ -1211,8 +1220,11 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
             f"Command denied: {desc}. "
             "Use the approval prompt to allow it, or rephrase the command."
         )
+        attribution = ({"approval_outcome": "model_denied", "approval_provenance": "owning_parent_model",
+                        "user_consent": False} if approval.get("outcome") == "model_denied" else {})
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
-                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
+                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {}),
+                                    **attribution))
     desc = approval.get("description", "flagged as dangerous")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
@@ -1498,7 +1510,6 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     """An explicit ``workdir`` the model named is never swapped for a parent: a typo would run
     ``rm -f ./*`` one level up. Only a cwd the session inherited falls back (``_usable_cwd``);
     sandbox wrappers refuse it themselves (``execute(allow_cwd_fallback=False)``)."""
-    from terminal_backends.local import LocalEnvironment
     if not isinstance(env, LocalEnvironment):
         return
     _, fallback = env._usable_cwd(workdir)
@@ -1536,6 +1547,29 @@ def _pre_exec_block(
                    or locked_skill_block(command=command, cwd=cwd, workdir=workdir, session_key=session_key))
         if blocked:
             raise _Rejected(blocked)
+
+
+def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir) -> TerminalReviewTarget | None:
+    if plan.env_type != "local" or not is_local_review_child(session_key):
+        return None
+    lease = current_approval_lease(session_key)
+    if type(env) is not LocalEnvironment or lease is None or not is_session_yolo_enabled(session_key):
+        return None
+    cwd = _resolve_command_cwd(workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=plan.env_type, env=env)
+    if (not os.path.isabs(cwd) or redact_approval_display(cwd, force=True) != cwd
+            or redact_approval_display(command, force=True) != command):
+        return None
+    try:
+        if os.path.realpath(cwd, strict=True) != cwd:
+            return None
+        info = os.stat(cwd)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or not os.access(cwd, os.X_OK):
+        return None
+    pre_tool = terminal_pre_tool.get()
+    deny_policy = native_deny_evidence(command, read_native_deny_rules()) if pre_tool is not None else None
+    return TerminalReviewTarget(_identity_digest(command), cwd, (info.st_dev, info.st_ino), env, lease, pre_tool, deny_policy)
 
 
 _PTY_DISABLED_REASON = (
@@ -1646,15 +1680,19 @@ def terminal_tool(
             from agent.deadline import run_bounded_sync
             from tools.context import acting_for_tid
 
+            def checked_target():
+                _pre_exec_block(command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key)
+                if force or _host_local or background or pty or plan.promoted_from_foreground_timeout is not None:
+                    return None
+                return _terminal_review_target(command, plan, env, session_key=session_key, cwd_key=cwd_key, workdir=workdir)
+
             # The guard chain runs on the deadline worker; keep it answerable to /stop
             # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
             guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
             _acting_token = acting_for_tid.set(threading.current_thread().ident)
             try:
                 bounded_guard = run_bounded_sync(
-                    lambda: _pre_exec_block(
-                        command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
-                    ),
+                    checked_target,
                     guard_timeout,
                     label="terminal.pre-exec-guard",
                 )
@@ -1668,7 +1706,8 @@ def terminal_tool(
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force=True means the user already confirmed.
-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            with terminal_review_scope(bounded_guard.value):
+                verdict = _run_approval_guards(command, env_type, plan.config, force=force)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1774,6 +1813,15 @@ TERMINAL_SCHEMA = {
 
 
 def _handle_terminal(args, **kw):
+    evidence = original_pre_tool.get()
+    if evidence is not None and not evidence.matches("terminal", args, session_id=_approval_session_id.get(),
+                                                       turn_id=_approval_turn_id.get(), call_id=_approval_tool_call_id.get()):
+        evidence = replace(evidence, state=PreToolState.INCOMPLETE)
+    with terminal_pre_tool_scope(evidence):
+        return _dispatch_terminal(args, **kw)
+
+
+def _dispatch_terminal(args, **kw):
     from agent.terminal_approval_batch import validate_prepared_terminal
     validate_prepared_terminal(args)
     # Models sometimes send execute_code's ``code`` here; name the stray

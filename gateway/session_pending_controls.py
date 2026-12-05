@@ -19,6 +19,7 @@ class PendingControls:
         self.pending = PromptTable()  # a prompt leaving it is settled for observers
         self.remote_responders = {}
         self.detached = {}
+        self.review_admissions = {}
 
     def register_detached(self, authority, session_id, live, principal, generation, lease, data):
         from gateway.run import _redact_approval_command
@@ -55,6 +56,7 @@ class PendingControls:
 
     def settle_detached(self, session_id, prompt_id):
         with self.events.lock:
+            self.review_admissions.pop(prompt_id, None)
             if self.detached.pop(prompt_id, None) is not None:
                 self.events.publish(session_id, {'prompt_id': prompt_id, 'detached': True},
                                     event_type='approval.settled', execution={})

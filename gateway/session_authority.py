@@ -1165,6 +1165,10 @@ class SessionAuthority:
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = next((row for row in pending if row['status'] == 'queued'), None)
+            from gateway.session_automation import checked_detached_review, is_detached_approval_review
+            private_review = first is not None and is_detached_approval_review(first)
+            if private_review:
+                checked_detached_review(self, ref, live, first)
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
@@ -1190,7 +1194,9 @@ class SessionAuthority:
                     current = await asyncio.to_thread(store.admissions.get, admission_id=first['admission_id'])
                     if current is None or current.status != 'queued':
                         return False, first
-                if 'local_automation_v1' in first['payload']:
+                if private_review:
+                    checked_detached_review(self, ref, live, first)
+                elif 'local_automation_v1' in first['payload']:
                     from gateway.session_automation import check_local_automation
                     check_local_automation(self, ref, first)
                 else:

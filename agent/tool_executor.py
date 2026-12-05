@@ -52,7 +52,7 @@ from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message, record_persisted_path_for_stub,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -60,7 +60,6 @@ from tools.context import propagate_context_to_thread
 from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
-    extract_persisted_path,
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
@@ -88,20 +87,6 @@ _pairing_tool_call_id = coalesce_tool_call_id  # canonical id used by the persis
 
 def _tc_name(tool_call: Any) -> str:
     return getattr(getattr(tool_call, "function", None), "name", "") or "tool"
-
-
-def _record_persisted_path_for_stub(agent, tool_call_id: str, function_result) -> None:
-    """Record the spillover file path so a later result-reference stub can't dangle (best-effort)."""
-    try:
-        candidates = [function_result] if isinstance(function_result, str) else [
-            function_result.get("text_summary"),
-            *(p.get("text") for p in function_result.get("content") or [] if isinstance(p, dict)),
-        ] if _is_multimodal_tool_result(function_result) else []
-        path = next((p for p in map(extract_persisted_path, candidates) if p), None)
-        if path:
-            agent._tool_guardrails.record_persisted_result(tool_call_id, path)
-    except Exception as exc:
-        logger.debug("persisted-path record for result stub failed: %s", exc)
 
 
 def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effective_task_id: str) -> None:
@@ -670,20 +655,31 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
 
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
-    """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    """Run the original pre-tool policy, retaining private evidence for LOCAL child terminal calls."""
+    from hermes_cli.pre_tool_provenance import PreToolEvidence, PreToolState
+    ids = tool_hook_ids(agent, ref.task_id, ref.call_id)
+    tracked = False
+    if ref.name == "terminal":
+        from approval.context import get_current_session_key
+        from approval.notify_lease import is_local_review_child
+        tracked = is_local_review_child(get_current_session_key())
     try:
+        if tracked:
+            from hermes_cli.plugins import _dispatch_pre_tool_with_evidence
+            return _dispatch_pre_tool_with_evidence(ref.name, ref.args, **ids, middleware_trace=list(ref.trace))
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
         block_msg, modified_args = _dispatch_pre_tool_call_hooks(
             ref.name,
             ref.args,
-            **tool_hook_ids(agent, ref.task_id, ref.call_id),
+            **ids,
             middleware_trace=list(ref.trace),
         )
-        return block_msg, (ref.args if modified_args is None else modified_args)
+        return block_msg, (ref.args if modified_args is None else modified_args), None
     except Exception:
-        return None, ref.args
+        evidence = (PreToolEvidence(PreToolState.INCOMPLETE, ref.name, ids['session_id'], ids['turn_id'],
+                                    ids['tool_call_id'], None) if tracked else None)
+        return None, ref.args, evidence
 
 
 def _dispatch_authorized_once(
@@ -714,12 +710,13 @@ def _dispatch_authorized_once(
     # engine, registry) only through here.
     from tools.context import hosted_tool_refusal
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
+    evidence = None
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     if block_message is None:
         block_error_type = "plugin_block"
         resolve = lambda: _pre_tool_block(agent, ref)
-        block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
+        block_message, ref.args, evidence = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
 
@@ -761,8 +758,9 @@ def _dispatch_authorized_once(
     from tools.context import bound_tool_progress
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation_form import bound_form_asker  # MCP elicitation asks on this turn's clarify surface
+    from hermes_cli.pre_tool_provenance import pre_tool_scope
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), pre_tool_scope(evidence):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
@@ -1161,7 +1159,7 @@ def _commit_tool_result(
             env=get_active_env(effective_task_id),
             config=budget,
         )
-    _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
+    record_persisted_path_for_stub(agent, tool_call_id, persisted_result, logger=logger)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 

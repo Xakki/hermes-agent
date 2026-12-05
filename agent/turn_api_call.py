@@ -46,7 +46,9 @@ class ApiCallVerdict:
 def _should_stream(agent: Any) -> bool:
     """Prefer streaming for liveness even without display consumers. Process providers
     must opt in; ACP transports and explicit session/provider disables stay non-streaming."""
-    if getattr(agent, "_disable_streaming", False):
+    from agent.turn_context import _private_approval_input
+
+    if getattr(agent, "_disable_streaming", False) or _private_approval_input(agent) is not None:
         return False
     _base = str(agent.base_url or "").lower()
     if _base.startswith(("acp://", "acp+tcp://")):

@@ -87,6 +87,7 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
         if session_key in approval._launch_yolo_applied:
             return  # after restoration, the live toggle remains authoritative in this process
         approval._launch_yolo_applied.add(session_key)
+        approval._session_review_epoch.pop(session_key, None)
         (approval._session_yolo.add if persisted else approval._session_yolo.discard)(session_key)
 
 

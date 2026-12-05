@@ -8,12 +8,14 @@ returns a ``TurnContext`` with only the locals the loop reads back.
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
 import time
 import uuid
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -41,6 +43,40 @@ from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _DetachedApprovalInput:
+    request_id: str
+
+    def __post_init__(self):
+        if type(self.request_id) is not str or len(self.request_id) != 32 or uuid.UUID(self.request_id).hex != self.request_id:
+            raise ValueError('Invalid private approval request ID')
+
+    def wire_note(self):
+        return {'role': 'developer', 'content': json.dumps({
+            'kind': 'detached-approval-review', 'request_id': self.request_id,
+        }, separators=(',', ':'))}
+
+
+_detached_input: ContextVar[tuple | None] = ContextVar('private_detached_approval_input', default=None)
+
+
+@contextmanager
+def _bind_detached_approval_input(agent, marker, validate, dispatch=None):
+    if type(marker) is not _DetachedApprovalInput or _detached_input.get() is not None:
+        raise ValueError('Invalid private turn scope')
+    validate()
+    token = _detached_input.set((agent, marker, validate, dispatch))
+    try:
+        yield
+    finally:
+        _detached_input.reset(token)
+
+
+def _private_approval_input(agent):
+    bound = _detached_input.get()
+    return bound[1:] if bound is not None and bound[0] is agent else None
 
 
 def _str_attr(agent: Any, name: str) -> str:
@@ -547,7 +583,7 @@ def _should_idle_compact(
 class TurnContext:
     """Values produced by the turn prologue and consumed by the turn loop."""
 
-    user_message: str  # sanitized inbound message (surrogates stripped)
+    user_message: Any  # sanitized inbound message, absent for private non-user input
     original_user_message: Any  # clean text for transcripts / memory queries (no nudges)
     messages: list[dict[str, Any]]  # working list for this turn (loop appends to it)
     conversation_history: Optional[list[dict[str, Any]]]  # None after rotation
@@ -1272,6 +1308,29 @@ def build_turn_context(
     )
     _reset_per_turn_agent_state(agent)
 
+    if _private_approval_input(agent) is not None:
+        if any(value is not None for value in (user_message, persist_user_message, persist_user_timestamp,
+                                                persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata)):
+            raise ValueError('Private approval input cannot be combined with a user turn')
+        messages = list(conversation_history or [])
+        agent._is_user_initiated_turn = False
+        _hydrate_from_history(agent, conversation_history)
+        bind_image_token_cost(agent)
+        refresh_warm_prompt(agent, system_message, conversation_history)
+        if agent._cached_system_prompt is None:
+            restore_or_build_system_prompt(agent, system_message, conversation_history)
+        _ensure_session_row(agent, None)
+        _bind_interrupt_scope(agent, ra)
+        blocks: list[str] = []
+        _collect_pre_llm_call_context(agent, effective_task_id=effective_task_id, turn_id=turn_id,
+                                      original_user_message=None, messages=messages,
+                                      conversation_history=conversation_history, blocks=blocks)
+        _persist_turn_start(agent, messages, conversation_history, None)
+        return TurnContext(user_message=None, original_user_message=None, messages=messages,
+                           conversation_history=conversation_history, active_system_prompt=agent._cached_system_prompt,
+                           effective_task_id=effective_task_id, turn_id=turn_id, current_turn_user_idx=len(messages),
+                           plugin_block_message=blocks[0] if blocks else '')
+
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")
     _turn_fmt = (
@@ -1473,7 +1532,8 @@ def build_api_messages(
     # _reset_per_turn_agent_state; a caller that skipped the prologue fails loudly here
     # rather than silently un-freezing it.
     turn_now = agent._current_turn_timestamp
-    split = current_turn_user_idx if has_current else 0
+    private = _private_approval_input(agent)
+    split = len(messages) if private is not None else (current_turn_user_idx if has_current else 0)
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
     api_messages = []
@@ -1558,4 +1618,6 @@ def build_api_messages(
         effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
     if effective_system:
         api_messages = [{"role": "system", "content": effective_system}] + api_messages
+    if private is not None:
+        api_messages.append(private[0].wire_note())
     return api_messages, effective_system

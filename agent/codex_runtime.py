@@ -1240,6 +1240,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     import httpx as _httpx
     from openai import APIConnectionError as _APIConnectionError
     from agent import relay_llm
+    from agent.turn_context import _private_approval_input
+
+    private_review = _private_approval_input(agent) is not None
     transport_errors = (_httpx.RemoteProtocolError, _httpx.ReadTimeout, _httpx.ReadError, _httpx.ConnectError, ConnectionError)
     active_client = client or agent._ensure_primary_openai_client(reason="codex_stream_direct")
     max_stream_retries, model = 1, api_kwargs.get("model")
@@ -1430,7 +1433,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             if client is not None:
                 agent._abort_request_openai_client(active_client, reason="codex_stream_close_failed")
     show_commentary = getattr(agent, "show_commentary", True)
-    wants_commentary = getattr(agent, "interim_assistant_callback", None) is not None and show_commentary
+    wants_commentary = not private_review and getattr(agent, "interim_assistant_callback", None) is not None and show_commentary
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
     call_role = ("delegated" if getattr(agent, "is_subagent", False)
                  else "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary")
@@ -1466,8 +1469,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     defer_logical_completion=True,
                 )
                 final = _consume_codex_event_stream(
-                    event_stream, model=model, on_text_delta=_fenced(_on_text_delta),
-                    on_reasoning_delta=_live(agent._fire_reasoning_delta), on_commentary_message=on_commentary_message,
+                    event_stream, model=model, on_text_delta=None if private_review else _fenced(_on_text_delta),
+                    on_reasoning_delta=None if private_review else _live(agent._fire_reasoning_delta),
+                    on_commentary_message=on_commentary_message,
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
                 )

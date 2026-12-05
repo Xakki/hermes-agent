@@ -21,6 +21,7 @@ admission_author = ContextVar('admission_author', default=None)
 executing_admission = ContextVar('executing_admission', default=False)
 # The live session while the executing turn is one its viewer submitted (``is_viewer_input``), else None.
 viewer_turn: ContextVar = ContextVar('viewer_turn', default=None)
+owner_viewer_turn: ContextVar = ContextVar('owner_viewer_turn', default=None)
 # Set by a busy-path caller that must be released once its input is durably queued.
 busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
@@ -296,7 +297,39 @@ def row_turn_author(policy, row):
     return forward_author(policy)
 
 
+def owner_viewer_input(live, row):
+    from gateway.owner_identity import same_owner
+    from gateway.session_operator import is_viewer_input
+
+    principal = live.source.user_id
+    if principal and is_viewer_input(row) and same_owner(principal, row['principal_id']):
+        return live, principal, row['generation']
+    return None
+
+
 async def execute_admission(authority, ref, row):
+    from gateway.session_automation import checked_detached_review, detached_review_turn, is_detached_approval_review
+    if is_detached_approval_review(row):
+        from agent.runtime_scope import bind_turn, claim_fence
+
+        live = authority.sessions[ref.session_id]
+        ticket = checked_detached_review(authority, ref, live, row)
+        ticket.validate()
+        with await _execution_scope(authority, None), bind_turn(ref.session_id, row['admission_id'], claim_fence(row)):
+            target = authority.physical_target(ref)
+            history = await asyncio.to_thread(authority.runner.session_store.load_transcript, target)
+            ticket.validate()
+            token = detached_review_turn.set(ticket)
+            try:
+                result = await authority.runner._run_agent(
+                    message=None, context_prompt='', history=history, source=live.source,
+                    session_id=target, session_key=live.route,
+                )
+            finally:
+                detached_review_turn.reset(token)
+        if result.get('failed') or not result.get('completed'):
+            raise AuthorityRefusal('admission_conflict')
+        return None
     busy_turn_started(row['admission_id'])
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
@@ -355,6 +388,7 @@ async def execute_admission(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    owner_viewer_token = owner_viewer_turn.set(owner_viewer_input(live, row))
     api_token = api_execution.set(None)
     captured = {}
     result_token = execution_result.set(captured)
@@ -420,6 +454,7 @@ async def execute_admission(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+        owner_viewer_turn.reset(owner_viewer_token)
 
 
 def _launch_body_if_launch_owner(authority):
