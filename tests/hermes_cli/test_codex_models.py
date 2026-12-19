@@ -129,6 +129,23 @@ def test_picker_never_synthesizes_900k_for_pro_or_unknown_slugs():
     assert "gpt-5.6-nova-900k" not in out
 
 
+@pytest.mark.parametrize("status,expected", [(None, "first"), ("dead", "second"), ("expired", "second")])
+def test_catalog_prefers_pool_priority_over_singleton(monkeypatch, status, expected):
+    from hermes_cli import auth, auth_codex
+
+    rows = [
+        {"priority": 1, "access_token": "second", "base_url": "https://second.example"},
+        {"priority": 0, "access_token": "first", "base_url": "https://first.example", "last_status": status},
+    ]
+    monkeypatch.setattr(auth, "read_credential_pool", lambda provider: rows)
+    monkeypatch.setattr(auth, "_codex_access_token_is_expiring", lambda token, _: token == "first" and status == "expired")
+    monkeypatch.setattr(auth_codex, "_codex_pool_route_base_url", lambda url: url)
+    monkeypatch.setattr(auth, "resolve_codex_runtime_credentials", lambda *, read_only: {"api_key": "third"})
+    assert auth_codex.resolve_codex_catalog_credentials() == (expected, f"https://{expected}.example")
+    rows.clear()
+    assert auth_codex.resolve_codex_catalog_credentials() == ("third", "")
+
+
 def test_catalog_identity_stays_stable_for_rotation_but_changes_with_route(monkeypatch):
     from hermes_cli import auth, codex_models
     import agent.credential_pool as pool
