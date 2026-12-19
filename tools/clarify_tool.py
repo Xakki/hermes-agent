@@ -98,14 +98,22 @@ def _result(normalized: list[dict], reply: dict, shown: list[dict] | None = None
     says how the wait ended and ``notice`` (surface-supplied) says why. A picked display-copy
     choice (from ``shown``) maps back to the raw choice by position."""
     answers = reply.get("answers") or {}
+    configured = reply.get("configured_options", {})
+    decisions = reply.get("decisions", {})
     responses = []
     for entry, seen in zip(normalized, shown or normalized):
         status, value = _response_status(entry["qid"], answers, entry["multi_select"])
         back = dict(zip(seen["choices_offered"] or [], entry["choices_offered"] or []))
         if back and value:
             value = [back.get(v, v) for v in value] if isinstance(value, list) else back.get(value, value)
-        responses.append({"question": entry["question"], "choices_offered": entry["choices_offered"],
-                          "status": status, "user_response": value})
+        row = {"question": entry["question"], "choices_offered": entry["choices_offered"],
+               "status": status, "user_response": value}
+        if options := configured.get(entry["qid"]):
+            row["choices_offered"] = [*(entry["choices_offered"] or []), *(option["label"] for option in options.values())]
+            if option := options.get(decisions.get(entry["qid"], {}).get("option_id")):
+                row["configured_instruction"] = option["instruction"]
+                row["user_response"] = option["label"]
+        responses.append(row)
     result: dict[str, object] = {"responses": responses, "outcome": reply["outcome"]}
     if reply.get("notice"):
         result["notice"] = str(reply["notice"])
@@ -138,7 +146,11 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
     shown = []
     for q in normalized:
         offered = prose(q["choices_offered"])
-        shown.append({**q, "question": prose([q["question"]])[0], "choices_offered": offered,
+        question = prose([q["question"]])[0]
+        original = q["choices_offered"] or []
+        safe = question == q["question"] and offered == q["choices_offered"] and all(
+            redact_approval_display(text, prose=True, force=True) == text for text in [question, *original])
+        shown.append({**q, "question": question, "choices_offered": offered, "auto_select_safe": safe,
                       "choices": mark_recommended(list(offered)) if offered else None})
     # Observers see the questions only; the answers stay in the tool result.
     with human_input_request("clarify", prompt="\n".join(q["question"] for q in shown)) as human:

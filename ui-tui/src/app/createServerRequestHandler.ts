@@ -16,6 +16,9 @@ export interface ServerRequestHandlerContext {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
+export const promptDeadlineMs = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
+
 // The cards this handler opens; anything else is declined below and must keep failing fast.
 const PROMPT_METHODS = new Set([
   'approval',
@@ -76,12 +79,18 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
         const questions: ClarifyQuestion[] = (Array.isArray(p.questions) ? (p.questions as unknown[]) : [])
           .map(raw => (raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}))
           .filter(q => str(q.qid) && str(q.question).trim())
-          .map(q => ({
-            choices: strList(q.choices),
-            multiSelect: q.multi_select === true,
-            qid: str(q.qid),
-            question: str(q.question).trim()
-          }))
+          .map(q => {
+            const choices = strList(q.choices)
+            const optionIds = strList(q.option_ids)
+
+            return {
+              choices,
+              multiSelect: q.multi_select === true,
+              ...(optionIds && optionIds.length === choices?.length ? { optionIds } : {}),
+              qid: str(q.qid),
+              question: str(q.question).trim()
+            }
+          })
 
         if (!questions.length) {
           request.respond({})
@@ -98,7 +107,21 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
               )
             : {}
 
-        patchOverlayState({ clarify: { answers, questions, requestId: request.id } })
+        const deadlineMs = promptDeadlineMs(p.deadline_ms)
+        const timeoutLabels = p.timeout_choices && typeof p.timeout_choices === 'object'
+          ? Object.fromEntries(Object.entries(p.timeout_choices).flatMap(([qid, choice]) =>
+              choice && typeof choice === 'object' && 'label' in choice && typeof choice.label === 'string'
+                ? [[qid, choice.label]] : []))
+          : {}
+
+        patchOverlayState({
+          clarify: {
+            answers,
+            ...(deadlineMs === undefined ? {} : { deadlineMs, timeoutLabels }),
+            questions,
+            requestId: request.id
+          }
+        })
         open(request, t('session.status.waitingForInput'))
 
         return true
@@ -111,6 +134,7 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             allowPermanent: p.allow_permanent !== false,
             choices: strList(p.choices) ?? undefined,
             command: str(p.command),
+            deadlineMs: promptDeadlineMs(p.deadline_ms),
             description: str(p.description) || t('session.request.dangerousCommand'),
             requestId: request.id,
             smartDenied: p.smart_denied === true

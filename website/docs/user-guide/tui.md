@@ -309,6 +309,27 @@ interaction:
 
 The owner accepts up to eight custom actions, each with a distinct lowercase ID (letters, digits, underscores or hyphens; must start with a letter). Invalid or disabled entries are omitted. The built-in IDs `continue`, `review_changes`, and `close`, and the reserved IDs `new_task`, `stop`, `once`, and `always`, can't be redefined. Custom entries only submit text as normal prompts, under existing permissions and approvals; slash commands, shell shortcuts, and attachment-reference prefixes are not accepted as configured prompts. The card does not discover new tasks or change approval settings.
 
+## Native decision deadlines
+
+Ink shows the remaining time on a native approval when the gateway supplies a
+deadline. This is display-only: the countdown cannot answer the prompt, and
+expiry never grants permission. Reconnecting does not reset the deadline.
+
+For native `clarify` questions, the owning profile can opt in to an eligible
+single-choice default. Set `interaction.clarify_timeout_policy` to `none` (the
+default), `recommended`, `first`, or `recommended_or_first`. An ambiguous
+recommendation, open-ended or multi-select question, or a question with sensitive
+text cannot be answered automatically. An unlimited clarify wait has no
+countdown. Answers locked before expiry stand.
+
+An optional `interaction.menu` entry can extend a unique native clarify question
+by exact displayed `question_key`. Specify a unique `id`, a `label`,
+`handler: prompt`, and ordinary turn input in `prompt`. The option is only eligible for
+timeout selection if that entry explicitly sets `auto_select: true`; set
+`recommended: true` to mark it as a recommendation. Typing a matching label as
+free text does not select the configured option or its prompt. No menu opens
+when a turn simply finishes or becomes idle.
+
 ## Sessions
 
 Sessions are shared between the TUI and the classic CLI — both write to the same `~/.hermes/state.db`. You can start a session in one, resume in the other. The session picker surfaces sessions from both sources, with a source tag.

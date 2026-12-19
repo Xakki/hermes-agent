@@ -5540,6 +5540,18 @@
             "title": "Request Id",
             "type": "string"
           },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
+          },
           "command": {
             "default": "",
             "title": "Command",
@@ -9926,6 +9938,18 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
           }
         },
         "required": [
@@ -12470,6 +12494,34 @@
         "title": "ChangeSignalPayload",
         "type": "object"
       },
+      "ClarifyDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "manual",
+              "timeout"
+            ],
+            "title": "Origin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "label",
+          "origin"
+        ],
+        "title": "ClarifyDecision",
+        "type": "object"
+      },
       "ClarifyLockParams": {
         "additionalProperties": false,
         "properties": {
@@ -12484,6 +12536,18 @@
           "answer": {
             "default": "",
             "title": "Answer"
+          },
+          "option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Option Id"
           },
           "profile": {
             "anyOf": [
@@ -12572,6 +12636,21 @@
             "default": false,
             "title": "Multi Select",
             "type": "boolean"
+          },
+          "option_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Option Ids"
           }
         },
         "required": [
@@ -12617,6 +12696,33 @@
             ],
             "default": null,
             "title": "Answers"
+          },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
+          },
+          "timeout_choices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ClarifyTimeoutChoice"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout Choices"
           },
           "owner": {
             "anyOf": [
@@ -12712,6 +12818,25 @@
           }
         },
         "title": "ClarifyResult",
+        "type": "object"
+      },
+      "ClarifyTimeoutChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "label"
+        ],
+        "title": "ClarifyTimeoutChoice",
         "type": "object"
       },
       "CliExecParams": {
@@ -36253,6 +36378,21 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "clarify_decisions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ClarifyDecision"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Clarify Decisions"
           }
         },
         "required": [
@@ -36261,6 +36401,30 @@
           "reason"
         ],
         "title": "RequestCancelPayload",
+        "type": "object"
+      },
+      "RequestDeadlinePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "deadline_ms": {
+            "title": "Deadline Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "deadline_ms"
+        ],
+        "title": "RequestDeadlinePayload",
         "type": "object"
       },
       "ResumePhaseStatus": {
@@ -53682,6 +53846,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/RequestCancelPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "request.deadline",
+      "summary": "Display deadline for an open native server request.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/RequestDeadlinePayload"
           }
         }
       ]

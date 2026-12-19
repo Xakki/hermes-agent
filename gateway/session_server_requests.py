@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import threading
+import time
 import uuid
 
 from approval.clarify_batch import settle_batch
@@ -25,7 +26,8 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
+    __slots__ = ("deadline", "event", "events", "locked", "locked_options", "method", "params", "qids", "replay",
+                 "result", "session_id", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True):
         self.event = threading.Event()
@@ -39,10 +41,34 @@ class _Pending:
         # session mount, so a viewer of another profile's same-named session can never settle it.
         self.events = events
         self.value = ""
-        self.result = None
+        self.result: dict | None = None
         # A batch clarify: its question ids and the answers ``clarify.lock`` has locked so far.
         self.qids = tuple(qids) if qids else None
         self.locked = {}
+        self.locked_options = {}
+        self.deadline = None
+
+    def expired(self):
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def settle_clarify(self, frame_result=None, *, ended=None):
+        result = settle_batch(self.locked, frame_result, ended=ended)
+        if self.method == "clarify":
+            # Only the owner assigns provenance. A closing frame can overwrite earlier locks.
+            replaced = frame_result.get("answers") if isinstance(frame_result, dict) else None
+            result = {key: result[key] for key in ("answers", "outcome")}
+            decisions = {qid: {**option, "origin": "manual"} for qid, option in self.locked_options.items()
+                         if not isinstance(replaced, dict) or qid not in replaced}
+            if ended == "timed_out":
+                for qid, option in self.params.get("timeout_choices", {}).items():
+                    if qid not in self.locked:
+                        decisions[qid] = {**option, "origin": "timeout"}
+                        result["answers"][qid] = option["label"]
+                if self.params.get("timeout_choices") and all(qid in result["answers"] for qid in self.qids or ()):
+                    result["outcome"] = "submitted"
+            if decisions:
+                result["decisions"] = decisions
+        return result
 
 
 _lock = threading.Lock()
@@ -89,17 +115,15 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None)
     nothing about the settlement."""
     with _lock:
         pending = _open.get(frame["id"])
-        if pending is None or not session_ok(pending.session_id, pending.events):
+        if pending is None or not session_ok(pending.session_id, pending.events) or pending.expired():
             return False
         _open.pop(frame["id"], None)
-        locked = dict(pending.locked) if pending.qids is not None else None
-    result = frame.get("result") if "error" not in frame else None
-    if locked is not None:
-        # One rule with main's sidecar registry: the frame's answers over the locks, or a cancel-all.
-        result = settle_batch(locked, result)
-    value = result.get("value") if isinstance(result, dict) else ""
-    pending.value = value if isinstance(value, str) else ""
-    pending.result = result if isinstance(result, dict) else None
+        result = frame.get("result") if "error" not in frame else None
+        if pending.qids is not None:
+            result = pending.settle_clarify(result)
+        value = result.get("value") if isinstance(result, dict) else ""
+        pending.value = value if isinstance(value, str) else ""
+        pending.result = result if isinstance(result, dict) else None
     if answered is not None and pending.replay and "error" not in frame:
         try:
             answered(pending.session_id)
@@ -119,12 +143,13 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
 
 
 def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
-                      qids=None):
+                      qids=None, clarify_timing=False):
     """The same round trip for a structured answer (``clarify``: ``ClarifyResult``): the viewer's
     ``result`` dict, or None on interrupt, timeout, an error response or no attached viewer.
     ``qids`` makes it a batch, which always ends with ``{answers: <locked so far>, outcome}`` once
     asked: ``lock_answer`` (the ``clarify.lock`` verb) answers it per question."""
-    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids)
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids,
+                   clarify_timing=clarify_timing)
     return pending.result if pending is not None else None
 
 
@@ -140,7 +165,7 @@ def open_requests(events, session_id) -> list[dict]:
     ``session.events.since`` hand a reconnecting viewer to re-render (``OpenRequestEntry``)."""
     with _lock:
         waiting_now = [(rid, p) for rid, p in _open.items()
-                       if p.session_id == session_id and p.events is events and p.replay]
+                       if p.session_id == session_id and p.events is events and p.replay and not p.expired()]
         return [{"id": rid, "method": p.method,
                  "params": {**p.params, "answers": dict(p.locked)} if p.locked else dict(p.params)}
                 for rid, p in waiting_now]
@@ -158,7 +183,7 @@ def withdraw(events, session_id, method) -> int:
     return len(settled)
 
 
-def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id, events: False):
+def lock_answer(request_id, question_id, answer, *, option_id=None, session_ok=lambda session_id, events: False):
     """Lock one answer of an open batch request (``clarify.lock``; editable until the last lock;
     ``None`` = skipped). Returns the question ids still unanswered; the lock that empties it settles
     the request with ``{answers, outcome: submitted}``. ``None`` when no open batch has that id or the
@@ -166,25 +191,39 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     :func:`resolve`); ``ValueError`` for an unknown question id."""
     with _lock:
         pending = _open.get(request_id)
-        if pending is None or pending.qids is None or not session_ok(pending.session_id, pending.events):
+        if (pending is None or pending.qids is None or not session_ok(pending.session_id, pending.events)
+                or pending.expired()):
             return None
         if question_id not in pending.qids:
             raise ValueError(question_id)
+        if option_id is not None:
+            from gateway.session_clarify_batch import offered_options
+            question = next((q for q in pending.params.get("questions", ()) if q["qid"] == question_id), None)
+            options = offered_options(question) if question else {}
+            if answer is not None or option_id not in options:
+                raise ValueError(question_id)
+            answer = options[option_id]
+            pending.locked_options[question_id] = {"option_id": option_id, "label": answer}
+        else:
+            pending.locked_options.pop(question_id, None)
         pending.locked[question_id] = answer
         remaining = [qid for qid in pending.qids if qid not in pending.locked]
         if not remaining:
             _open.pop(request_id, None)
-            pending.result = settle_batch(pending.locked, ended="submitted")
+            pending.result = pending.settle_clarify(ended="submitted")
     if not remaining:
         pending.event.set()
     return remaining
 
 
-def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True):
+def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, clarify_timing=False):
     if not events.fanout.transports():
         return None
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay)
+    if clarify_timing and method == "clarify" and qids and timeout is not None and timeout > 0:
+        pending.deadline = time.monotonic() + timeout
+        pending.params["deadline_ms"] = int((time.time() + timeout) * 1000)
     with _lock:
         _open[request_id] = pending
     events.fanout.write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params})
@@ -192,26 +231,30 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
     reason = "timeout"
-    while not pending.event.wait(_POLL_S):
+    while not pending.event.is_set():
+        remaining = _POLL_S if pending.deadline is None else pending.deadline - time.monotonic()
+        if remaining > 0 and pending.event.wait(min(_POLL_S, remaining)):
+            break
         waited += _POLL_S
         if cancelled():
             reason = "interrupted"
             break
-        if timeout is not None and waited >= timeout:
+        if pending.expired() or (pending.deadline is None and timeout is not None and waited >= timeout):
             break
     with _lock:
         still_open = _open.pop(request_id, None) is pending
         if still_open and pending.qids is not None:
             # A batch keeps every answer locked before the wait ended (main's sidecar: "locked
             # answers survive a timeout"); sudo/secret have no question ids and stay unanswered.
-            pending.result = settle_batch(pending.locked,
-                                          ended="cancelled" if reason == "interrupted" else "timed_out")
+            pending.result = pending.settle_clarify(ended="cancelled" if reason == "interrupted" else "timed_out")
     if still_open:
         # The same teardown main's renderers key on (``request.cancel``): the card closes and a
         # timed-out password prompt says so.
         with contextlib.suppress(Exception):
-            events.publish(session_id, {"id": request_id, "method": method, "reason": reason},
-                           event_type="request.cancel")
+            payload = {"id": request_id, "method": method, "reason": reason}
+            if pending.deadline is not None and pending.result and reason == "timeout":
+                payload["clarify_decisions"] = pending.result.get("decisions", {})
+            events.publish(session_id, payload, event_type="request.cancel")
         session_prompt_hooks.request_settled(hooked, reason)
         return pending if pending.qids is not None else None
     # Settled by a viewer (a response frame or the last ``clarify.lock``): every OTHER viewer still
