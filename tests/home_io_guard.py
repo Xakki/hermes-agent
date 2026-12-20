@@ -120,6 +120,16 @@ class HomeIOGuard:
             for prefix in _INTERPRETER_PREFIX_STRS:
                 if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
                     return
+            # PM's payload-manifest probe (pm.environments._payload_manifest) reads
+            # manifest.json BESIDE the checkout tree on every dependency activation; from the
+            # default install (checkout inside the home, install.sh INSTALL_DIR) that path is
+            # the home root itself. The probe is startup infrastructure — a missing or
+            # malformed file reads as "not a payload", no user state is touched — and it only
+            # reads: allow reads and stats, refuse writes and destructive calls.
+            if not destructive:
+                for root in roots:
+                    if absolute == os.path.join(root, "manifest.json"):
+                        return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
