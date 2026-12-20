@@ -1068,7 +1068,7 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
-def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
+def _pool_codex_credential(exclude_access_tokens: Collection[str] = (), *, catalog: bool = False) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
     not in an exhaustion cooldown window, so the caller routes the token to the host that row belongs
     to; ``("", "")`` when none is usable.
@@ -1082,7 +1082,11 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
     from agent.credential_pool import _parse_absolute_timestamp
     from hermes_cli.auth import _nonempty_str, read_credential_pool
     try:
-        for entry in _codex_pool_dicts(read_credential_pool("openai-codex")):
+        entries = _codex_pool_dicts(read_credential_pool("openai-codex"))
+        if catalog:
+            from hermes_cli.auth import _codex_access_token_is_expiring
+            entries = iter(sorted(entries, key=lambda row: int(row.get("priority") or 0)))
+        for entry in entries:
             token = entry.get("access_token")
             # Same normaliser as ``_codex_pool_rate_limit_status``: a millisecond epoch compared
             # raw reads as far-future here and as elapsed there, hiding a usable entry (#103349).
@@ -1092,6 +1096,8 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
             # fallback models while a healthy row sat behind it (#140838).
             if _nonempty_str(token) and not in_cooldown and entry.get("last_status") != "dead":
                 if token.strip() in exclude_access_tokens:
+                    continue
+                if catalog and _codex_access_token_is_expiring(token.strip(), 0):
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
     except Exception:
@@ -1108,6 +1114,10 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     cooling-down pool row's token, routed to that row's host (#121486). Never refreshes or writes.
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
+    # The last standalone login need not be the first account in the user's pool.
+    token, base = _pool_codex_credential(catalog=True)
+    if token:
+        return token, _codex_pool_route_base_url(base)
     try:
         creds = auth.resolve_codex_runtime_credentials(read_only=True)
         return str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
