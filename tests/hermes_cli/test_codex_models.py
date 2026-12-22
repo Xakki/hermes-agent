@@ -49,6 +49,17 @@ def _pro_slugs(model_ids):
     return [m for m in model_ids if m.removesuffix("-900k").endswith("-pro")]
 
 
+def test_codex_61_fallback_does_not_expand_luna_catalog(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "hermes_cli.codex_models._fetch_models_from_api", lambda access_token, **_kw: ["gpt-6-luna"]
+    )
+    assert get_codex_model_ids(access_token="test") == ["gpt-6-luna", "gpt-6-luna-900k"]
+    offline = get_codex_model_ids()
+    assert offline[0] == "gpt-6-sol"
+    assert {"gpt-6.1-sol", "gpt-6.1-terra"} <= set(offline)
+
+
 def test_codex_catalog_never_offers_chatgpt_rejected_pro_slugs(monkeypatch, tmp_path):
     """The ChatGPT Codex OAuth backend 400s every ``-pro`` slug (#52492), so
     neither the offline fallback nor forward-compat synthesis over a live
