@@ -9,6 +9,7 @@ canonical execution generation, which has settled by then and would refuse it.
 """
 from contextvars import Context
 import logging
+from typing import Any
 
 from approval.notify_lease import current
 from gateway.config import Platform
@@ -69,7 +70,7 @@ def approval_transport(turn):
     # No ``TurnRunner.__init__``: it binds the turn's canonical owner (authority + generation), which a
     # background prompt must never use. ``_render_approval_sync`` reads only ``_ctx`` and ``_schedule``,
     # and its timeout notice follows this context, so it fires even after a newer turn has started.
-    presenter = TurnRunner.__new__(TurnRunner)
+    presenter: Any = TurnRunner.__new__(TurnRunner)
     presenter._runner, presenter._ctx = runner, origin
 
     def notify(data):
