@@ -1966,16 +1966,13 @@ _EMPTY_SESSION_WHERE = (
     f"SELECT 1 FROM messages WHERE messages.session_id = sessions.id) AND NOT {_voice_chat_sql('sessions.model_config')}"
 )
 
-
 # The delete-empty sweep's rows: a pinned chat is kept even while empty, as every bulk prune keeps it.
 _EMPTY_SWEEP_WHERE = f"{_EMPTY_SESSION_WHERE} AND {_not_pinned_sql('sessions')}"
-
 
 def count_empty_sessions(holder: StoreHolder) -> int:
     """Count of empty, ended, non-archived, unpinned sessions; ended_at guards a fresh session's first message."""
     row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SWEEP_WHERE}")
     return int(row[0]) if row is not None else 0
-
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
     """Delete every empty, ended, non-archived, unpinned session in one transaction, orphaning (not

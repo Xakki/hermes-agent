@@ -19,7 +19,6 @@ import os
 import threading
 from copy import deepcopy
 from typing import Any, Callable, Iterable, Optional
-
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
 from agent.redact import redact_approval_display
@@ -59,16 +58,11 @@ from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
-
 logger = logging.getLogger(__name__)
-
 # Frozen at import: reading os.environ per call would let any skill running in the process set
 # this and bypass every approval check (prompt-injection escalation path).
 _YOLO_MODE_FROZEN: bool = is_truthy_value(os.getenv("HERMES_YOLO_MODE", ""))
-
-
 # --- Per-session approval state (thread-safe) -----------------------------------------------------------------------
-
 _lock = threading.RLock()  # re-entrant: a card settle checks and resolves under one hold
 # Serializes every ``command_allowlist`` read-modify-write (load, merge, save, baseline) across sessions,
 # so one save's stale read cannot drop another's grant. Taken before ``_lock``, never while holding it.
@@ -82,7 +76,6 @@ _launch_yolo_applied: set[str] = set()
 _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
 _permanent_approved_by_home: dict[str, set] = {}
-
 # --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
 # consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
@@ -91,15 +84,12 @@ _permanent_approved_by_home: dict[str, set] = {}
 # recently denied) entries are evicted.
 _denial_tally: dict[str, int] = {}
 _DENIAL_TALLY_MAX_SESSIONS = 256
-
-
 def _get_denial_breaker_threshold() -> int:
     """``approvals.denial_breaker_threshold``: default 3; 0 or negative disables."""
     try:
         return int(approval_context._get_approval_config().get("denial_breaker_threshold", 3))
     except (ValueError, TypeError):
         return 3
-
 
 def _record_denial(session_key: str) -> int:
     """Increment and return the session's consecutive guardian-denial count. Pop-and-reinsert
@@ -111,12 +101,10 @@ def _record_denial(session_key: str) -> int:
             _denial_tally.pop(next(iter(_denial_tally)))
         return count
 
-
 def _reset_denials(session_key: str) -> None:
     """Clear the session's consecutive-denial tally (an approval happened)."""
     with _lock:
         _denial_tally.pop(session_key, None)
-
 
 def _denial_breaker_addendum(session_key: str) -> str:
     """Escalated hard-stop text once the breaker has tripped, else ''. Read-only: callers
@@ -139,20 +127,15 @@ def _denial_breaker_addendum(session_key: str) -> str:
     )
 
 # --- Gateway approval queue (the blocking wait loop lives in approval_gateway_wait) ---------------------------------
-
-
 # Optional free-text reason supplied with an explicit deny (``/deny <reason>``) so the agent can adapt
 # instead of only hearing "denied". Ported from qwibitai/nanoclaw#2832.
 _gateway_queues: dict[str, list] = {}        # session_key → [_ApprovalEntry, …]
 _gateway_notify_cbs: dict[str, object] = {}  # session_key → callable(approval_data)
-
-
 def register_gateway_notify(session_key: str, cb) -> None:
     """Register ``cb(approval_data: dict) -> None`` for sending approval requests. The callback
     bridges sync→async: it runs in the agent thread and must schedule the send on the loop."""
     with _lock:
         _gateway_notify_cbs[session_key] = cb
-
 
 def unregister_gateway_notify(session_key: str) -> None:
     """Withdraw foreground waits when the turn ends. Dispatch-owned background
@@ -167,7 +150,6 @@ def unregister_gateway_notify(session_key: str) -> None:
                 entry.event.set()
         if not queue:
             _gateway_queues.pop(session_key, None)
-
 
 def resolve_gateway_approval(session_key: str, choice: str,
                              resolve_all: bool = False,
@@ -212,7 +194,6 @@ def resolve_gateway_approval(session_key: str, choice: str,
             entry.event.set()
     return len(targets)
 
-
 def _settled_choice(entry, choice: str) -> str:
     """The tier an answer grants *entry*: an ``always`` for a request raised without the Always tier
     (``allow_permanent`` false: a one-shot class, or ``shared_chat_always: false``) settles as its
@@ -222,7 +203,6 @@ def _settled_choice(entry, choice: str) -> str:
         return choice
     return "session" if entry.data.get("allow_session", True) is not False else "once"
 
-
 def _entry_for_request(session_key: str, request_id: Optional[str]):
     """The pending entry with this ``request_id`` (a fresh uuid per entry, so at most one), never
     another. Caller holds ``_lock``."""
@@ -230,13 +210,11 @@ def _entry_for_request(session_key: str, request_id: Optional[str]):
         return None
     return next((e for e in _gateway_queues.get(session_key) or [] if e.data.get("request_id") == request_id), None)
 
-
 def is_pending_lease_approval(lease, request_id: str) -> bool:
     """Whether the exact request still belongs to this live canonical lease."""
     with _lock:
         entry = _entry_for_request(lease.session_key, request_id)
         return entry is not None and entry.owner is lease and entry.canonical_pending()
-
 
 def _pending_local_review_entry(lease, request_id):
     entry = _entry_for_request(lease.session_key, request_id)
@@ -248,13 +226,10 @@ def _pending_local_review_entry(lease, request_id):
             or lease.session_key not in _session_yolo or entry.identity != _identity_digest(entry.data.get('command'))):
         return None
     return entry
-
-
 def has_pending_local_review(lease, request_id: str) -> bool:
     """Read the original lease/epoch fence without projected findings or turn authority."""
     with _lock:
         return _pending_local_review_entry(lease, request_id) is not None
-
 
 def observe_local_review_candidate(lease, request_id: str, *, generation: int,
                                    choice: str | None = None, child_session_id: str | None = None):
@@ -278,12 +253,10 @@ def observe_local_review_candidate(lease, request_id: str, *, generation: int,
                     request_id, generation)
         return {**receipt, 'status': 'settled', 'outcome': 'model_denied'}
 
-
 def has_pending_request(session_key: str, request_id: Optional[str]) -> bool:
     """True while the request with this id is still waiting for an answer in *session_key*."""
     with _lock:
         return _entry_for_request(session_key, request_id) is not None
-
 
 def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optional[str], restricted: bool = True) -> None:
     """Mark a pending request whose card could not show the whole command: a card tap may only deny it.
@@ -293,14 +266,11 @@ def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optiona
         if entry is not None:
             entry.card_deny_only = restricted
 
-
 def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optional[str]) -> None:
     with _lock:
         entry = _entry_for_request(session_key, request_id)
         if entry is not None:
             entry.card_deny_only = entry.text_deny_only = True
-
-
 def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[list[str]]:
     """Settle the authorized selection and return the tier each settled request got
     (:func:`_settled_choice`), or None if it includes a Deny-only text prompt.
@@ -314,7 +284,6 @@ def approve_gateway_text_requests(session_key: str, choice: str, request_ids: li
         return [entry.result for entry in entries if entry is not None
                 and resolve_gateway_approval(session_key, choice, request_id=entry.data.get("request_id"))]
 
-
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
                                   actor_id: Any = None, admin_ids: Any = (), extra: Any = None,
                                   admitted: bool = True) -> int:
@@ -326,7 +295,6 @@ def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Opt
     it resolves nothing; typed ``/approve`` stays the way to answer one. A request stays Deny-only from
     its creation until its card shows the whole command, so a forged or early approve tap resolves
     nothing.
-
     With *actor_id* the clicker's authority (``gateway.approval_actor.may_answer``, with the platform
     *extra* / *admin_ids*, and the chat's slash policy for the answer's own ``/approve`` or ``/deny``)
     is checked against that same entry (*admitted* as there). The Deny-only check, the authority
@@ -345,7 +313,6 @@ def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Opt
                 return 0
         return resolve_gateway_approval(session_key, choice, request_id=request_id)
 
-
 def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> bool:
     """Withdraw one pending approval nobody can answer (the only attached client cannot render it).
     The waiter wakes at once with ``cancelled=cause`` — a withdrawal, never a user deny — instead of
@@ -362,19 +329,16 @@ def withdraw_gateway_approval(session_key: str, request_id: str, cause: str) -> 
         entry.event.set()
     return True
 
-
 def list_gateway_approvals(session_key: str) -> list[dict]:
     """Return replay-safe snapshots of unresolved approvals for one session."""
     with _lock:
         return [dict(entry.data) for entry in _gateway_queues.get(session_key, []) if entry.deadline is None]
-
 
 def list_gateway_approval_authority(session_key: str) -> list[dict]:
     """Per unresolved approval: its ``request_id`` and who may answer it (requester, approvers)."""
     with _lock:
         return [{"request_id": e.data.get("request_id"), **e.authority} for e in _gateway_queues.get(session_key, [])
                 if e.deadline is None]
-
 
 def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
     """Attach ``settle(reason)`` to one pending approval; it runs once when that wait ends by any path.
@@ -386,7 +350,6 @@ def register_gateway_settle(session_key: str, request_id: str, settle) -> bool:
         entry.settle = settle
         return True
 
-
 def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
     """Observe a pending approval without replacing its existing settle hook."""
     with _lock:
@@ -396,7 +359,6 @@ def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
         entry.observers.append(observer)
         return True
 
-
 def observe_gateway_wait_start(session_key: str, request_id: str, observer) -> None:
     """During notification, observe the native wait's display deadline without answering it."""
     with _lock:
@@ -404,24 +366,20 @@ def observe_gateway_wait_start(session_key: str, request_id: str, observer) -> N
         if entry is not None:
             entry.wait_start_observers.append(observer)
 
-
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
     """A client's receipt of one approval request: True while that request is still pending."""
     with _lock:
         return _entry_for_request(session_key, request_id) is not None
-
 
 def has_blocking_approval(session_key: str) -> bool:
     """Check if a session has one or more blocking gateway approvals waiting."""
     with _lock:
         return bool(_gateway_queues.get(session_key))
 
-
 def pending_gateway_approval_count() -> int:
     """Unresolved gateway approvals across every session — a backend blocked on one is not idle."""
     with _lock:
         return sum(len(queue) for queue in _gateway_queues.values())
-
 
 def get_pending_gateway_approval(session_key: str) -> dict | None:
     """Copy of the oldest unresolved gateway approval, for reconnecting clients
@@ -432,12 +390,10 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
         return next((dict(entry.data) for entry in _gateway_queues.get(session_key, [])
                      if entry.deadline is None), None)
 
-
 def approve_session(session_key: str, pattern_key: str):
     """Approve a pattern for this session and the profile executing it."""
     with _lock:
         _session_approved.setdefault(_session_grant_key(session_key), set()).add(pattern_key)
-
 
 def _release_permission_mode_dependents(session_key: str) -> None:
     """Drop resources whose immutable mode derives from Hermes YOLO. Lazy import so approval-only
@@ -449,8 +405,6 @@ def _release_permission_mode_dependents(session_key: str) -> None:
         release_computer_use_session(session_key)
     except Exception:
         logger.debug("Failed to release permission-mode dependent resources for %s", session_key, exc_info=True)
-
-
 def _set_session_yolo(session_key: str, enabled: bool) -> None:
     if not session_key:
         return
@@ -458,17 +412,13 @@ def _set_session_yolo(session_key: str, enabled: bool) -> None:
         _session_review_epoch.pop(session_key, None)
         (_session_yolo.add if enabled else _session_yolo.discard)(session_key)
     _release_permission_mode_dependents(session_key)
-
-
 def enable_session_yolo(session_key: str) -> None:
     """Enable YOLO bypass for a single session key."""
     _set_session_yolo(session_key, True)
 
-
 def disable_session_yolo(session_key: str) -> None:
     """Disable YOLO bypass for a single session key."""
     _set_session_yolo(session_key, False)
-
 
 def clear_session(session_key: str) -> None:
     """Remove all approval and yolo state for a given session."""
@@ -502,7 +452,6 @@ def clear_session(session_key: str) -> None:
         except Exception:
             pass
 
-
 def is_session_yolo_enabled(session_key: str) -> bool:
     """Return True when YOLO bypass is enabled for a specific session."""
     if not session_key:
@@ -510,11 +459,9 @@ def is_session_yolo_enabled(session_key: str) -> bool:
     with _lock:
         return session_key in _session_yolo
 
-
 def is_current_session_yolo_enabled() -> bool:
     """Return True when the active approval session has YOLO bypass enabled."""
     return is_session_yolo_enabled(get_current_session_key(default=""))
-
 
 def _bypass_honoured(approval_mode: str) -> bool:
     """yolo or ``approvals.mode: off`` approves without asking, except in a preapproved-only chat: a bypass
@@ -525,14 +472,12 @@ def _bypass_honoured(approval_mode: str) -> bool:
         return False
     return _yolo_active() or approval_mode == "off"
 
-
 def _yolo_active() -> bool:
     """CLI ``--yolo`` (process-scoped, frozen at import) or gateway ``/yolo``
     (session-scoped). Hardline / deny-rule floors run BEFORE this everywhere."""
     if _YOLO_MODE_FROZEN or is_current_session_yolo_enabled():
         return True
     return unattended_turn()
-
 
 def _permanent_set() -> set:
     """The permanent allowlist that governs the ACTIVE profile. Unscoped (single-profile process,
@@ -545,14 +490,12 @@ def _permanent_set() -> set:
     _sync_permanent_from_disk(approved, key)
     return approved
 
-
 def _governing_set() -> tuple[set, str]:
     """``(set, baseline key)`` behind :func:`_permanent_set`, without the disk sync."""
     if get_hermes_home_override() is None:
         return _permanent_approved, ""
     key = hermes_home_key()
     return _permanent_approved_by_home.setdefault(key, set()), key
-
 
 def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = None) -> None:
     """Apply hand edits to ``command_allowlist`` made since the last sync. The gateway daemon
@@ -571,7 +514,6 @@ def _sync_permanent_from_disk(approved: set, key: str, on_disk: Optional[set] = 
     approved.update(on_disk - baseline)
     _permanent_baseline_by_home[key] = on_disk
 
-
 def _read_permanent_allowlist_logged(key: str) -> Optional[set]:
     """:func:`_read_permanent_allowlist`, or None when it raised (each distinct failure logged once)."""
     try:
@@ -585,7 +527,6 @@ def _read_permanent_allowlist_logged(key: str) -> Optional[set]:
     _permanent_read_failure.pop(key, None)
     return on_disk
 
-
 def _session_grant_key(session_key: str) -> str | tuple[str, str]:
     """A parent's session grant cannot authorize a child running as another profile (any route, room or not).
 
@@ -598,7 +539,6 @@ def _session_grant_key(session_key: str) -> str | tuple[str, str]:
         return session_key
     from hermes_constants import hermes_home_key
     return (session_key, hermes_home_key())
-
 
 def _approval_scope(session_key: str, pattern_key: str) -> str | None:
     """``'permanent'``, ``'session'`` or None for one key, from ONE read of both stores, so the
@@ -618,11 +558,9 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
             return "session"
     return None
 
-
 def is_approved(session_key: str, pattern_key: str) -> bool:
     """Session-scoped or permanent approval (see :func:`_approval_scope`)."""
     return _approval_scope(session_key, pattern_key) is not None
-
 
 def _is_permanently_approved(pattern_key: str) -> bool:
     """Permanent approval only, with compatibility for migrated pattern keys (never the
@@ -633,12 +571,10 @@ def _is_permanently_approved(pattern_key: str) -> bool:
     with _lock:
         return any(alias in _permanent_set() for alias in aliases)
 
-
 def approve_permanent(pattern_key: str):
     """Add a pattern to the permanent allowlist."""
     with _lock:
         _permanent_set().add(pattern_key)
-
 
 def permanently_covers(pattern_keys: list[str]) -> bool:
     """True when the active profile's permanent allowlist already approves every key.
@@ -656,13 +592,11 @@ def permanently_covers(pattern_keys: list[str]) -> bool:
                 _sync_permanent_from_disk(approved, key, on_disk)
             return all(any(alias in approved for alias in _approval_key_aliases(k)) for k in pattern_keys)
 
-
 def save_permanent_grants(pattern_keys: list[str]) -> bool:
     """Write *pattern_keys* to the active profile's ``command_allowlist`` and only then let them
     govern. False (nothing activated) when the write failed or a managed install refuses config
     writes, so a caller never reports a rule saved that the next check would not find on disk."""
     return save_permanent_allowlist(set(pattern_keys), require_written=True)
-
 
 def load_permanent(patterns: set):
     """Bulk-load permanent allowlist entries from config."""
@@ -670,7 +604,6 @@ def load_permanent(patterns: set):
         governing = _permanent_set()
         governing.clear()
         governing.update(patterns)
-
 
 def _shared_chat_withholds_always() -> bool:
     """Whether ``approvals.shared_chat_always: false`` withholds Always from an approval raised now:
@@ -681,8 +614,6 @@ def _shared_chat_withholds_always() -> bool:
     if approval_context._get_approval_config().get("shared_chat_always", True) is not False:
         return False
     return is_request_scoped(approval_context.exec_prompt_authority())
-
-
 def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
     """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing.
 
@@ -707,9 +638,7 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
                     grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
                 save_permanent_allowlist(grants)
 
-
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------
-
 def _worker_live_config() -> dict | None:
     """The live profile config an ordinary managed worker takes ``command_allowlist`` from, else None.
 
@@ -719,7 +648,6 @@ def _worker_live_config() -> dict | None:
     the grant mid-turn too. So that one key is read from the live file (effective pipeline, as the
     bootstrap does); every other key stays frozen. A bypass worker (safe mode,
     ``--ignore-user-config``) never follows the profile file, at bootstrap or here.
-
     Runs on every approval check, so a successful result (only ``command_allowlist``, when
     present) is cached on the profile + managed file signatures. A read failure is not cached: a
     transient I/O error must clear on the next check without another edit to the file, and
@@ -737,14 +665,11 @@ def _worker_live_config() -> dict | None:
     _worker_live_cache[str(path)] = (sig, live)
     return live
 
-
 # config path -> (profile + managed file signature, live ``command_allowlist`` view) of the last
 # successful read.
 _worker_live_cache: dict[str, tuple[Any, dict]] = {}
 # baseline key -> repr of the last allowlist read failure already logged.
 _permanent_read_failure: dict[str, str] = {}
-
-
 def _read_permanent_allowlist() -> set:
     """``command_allowlist`` of the active profile's config as a set (empty on a malformed value).
     In an ordinary managed worker an unreadable live file raises; callers keep their state."""
@@ -754,7 +679,6 @@ def _read_permanent_allowlist() -> set:
         config = load_config_readonly()
     return allowlist_of(config)
 
-
 # What ``command_allowlist`` held the last time this process synchronised with the
 # file, per profile home ("" = the unscoped launch profile). Everything in the
 # governing permanent set beyond it is an approval THIS process made, and is the
@@ -763,13 +687,9 @@ def _read_permanent_allowlist() -> set:
 # been revoked".
 _permanent_baseline_by_home: dict[str, set] = {}
 _unsaved_permanent_by_home: dict[str, set] = {}
-
-
 def _baseline_key() -> str:
     from hermes_constants import get_hermes_home_override, hermes_home_key
     return "" if get_hermes_home_override() is None else hermes_home_key()
-
-
 def load_permanent_allowlist() -> set:
     """Load ``command_allowlist`` from config and sync it into the approval state
     so is_approved() honors 'always' choices from previous sessions."""
@@ -785,7 +705,6 @@ def load_permanent_allowlist() -> set:
         logger.warning("Failed to load permanent allowlist: %s", e)
         return set()
 
-
 def save_permanent_allowlist(patterns: set, *, require_written: bool = False) -> bool:
     """Save permanently allowed command patterns to config, reconciling with the file.
 
@@ -798,16 +717,13 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
     plus ``what this process approved since its own baseline``; revoked entries are
     also dropped from the governing permanent set so ``is_approved()`` stops
     honouring them (``_sync_permanent_from_disk`` does the same on every check).
-
     ``patterns`` may only ADD: an entry left out of it is not removed, because the
     on-disk list wins for anything this process did not approve itself. Remove
     entries by editing ``command_allowlist`` in config.yaml.
-
     After a write, the file is re-read and is authoritative: an entry removed between the write
     and that read stops being honoured. A grant whose write failed or was refused (a managed
     install's ``save_config`` prints an error and returns) stays in memory only, outside the
     baseline, so the next check keeps honouring it instead of reading it as a removal.
-
     ``require_written`` is for a rule saved on purpose outside a live answer (an expired prompt's
     rule): every key in *patterns* is written even if an earlier sync had it, none governs before
     the re-read file holds every one of them, and the result is True only then. A write whose
@@ -897,9 +813,7 @@ def save_permanent_allowlist(patterns: set, *, require_written: bool = False) ->
         return False
     return True
 
-
 # --- Bypass check (yolo / mode=off) ---------------------------------------------------------------------------------
-
 def is_approval_bypass_active_for_session(session_key: str) -> bool:
     """Canonical three-source bypass check: process ``--yolo`` (frozen at import), the
     session-scoped gateway ``/yolo`` toggle, ``approvals.mode: off``. Pure bypass
@@ -908,18 +822,13 @@ def is_approval_bypass_active_for_session(session_key: str) -> bool:
     return not preapproved.is_active(session_key) and (
         _YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
 
-
 def is_approval_bypass_active() -> bool:
     """Return whether the current approval context has bypass enabled."""
     return is_approval_bypass_active_for_session(get_current_session_key(default=""))
 
-
 # --- Result builders shared by the gates ----------------------------------------------------------------------------
-
 def _approved() -> dict:
     return {"approved": True, "message": None}
-
-
 # ``outcome`` -> one plain sentence for the person who just answered (or did not), keyed as
 # ``approval.summary.<outcome>`` (``approval.summary.default`` for unknown outcomes). ``message`` is
 # addressed to the model ("Do NOT retry ..."); surfaces render ``user_summary`` first and fold the
@@ -927,16 +836,12 @@ def _approved() -> dict:
 _USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "preapproved"})
 # ``_GateSpec.noun`` values (identifiers) -> ``approval.noun.<noun>`` for the human sentence.
 _USER_SUMMARY_NOUNS = frozenset({"command", "code", "action"})
-
-
 def _user_summary(outcome: str, noun: str = "command") -> str:
     from approval.context import _get_approval_timeout, format_approval_window
     window = format_approval_window(_get_approval_timeout())
     key = f"approval.summary.{outcome}" if outcome in _USER_SUMMARY_OUTCOMES else "approval.summary.default"
     noun_text = t(f"approval.noun.{noun}") if noun in _USER_SUMMARY_NOUNS else noun
     return t(key, noun=noun_text, window=window)
-
-
 def _denied(message: str, *, pattern_key: str, description: str, outcome: str, noun: str = "command",
             **extra) -> dict:
     """Standard non-consent result: the agent must not retry or rephrase. ``user_summary`` is the
@@ -945,24 +850,19 @@ def _denied(message: str, *, pattern_key: str, description: str, outcome: str, n
             "description": description, "outcome": outcome, "user_consent": False,
             "user_summary": _user_summary(outcome, noun), **extra}
 
-
 def _blocked(message: str, *, pattern_key: str, description: str) -> dict:
     """Non-interactive block (cron / -q / unattended / no-human): no consent keys."""
     return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description}
-
 
 _FORK_DENIED = (
     "BLOCKED: this needs the user's approval ({description}), but a background task cannot ask "
     "the user. Do NOT retry; find an approach that needs no approval."
 )
-
 _SCAN_INCOMPLETE_BLOCK_MESSAGE = (
     "BLOCKED: this command is too long or complex for the approval guard to read to the end, so "
     "only a human may approve it, and {why}. Split it into smaller commands the guard can read, "
     "or ask the user to run it themselves. Do not run it from a file to get around this check."
 )
-
-
 def _scan_incomplete_block(why: str) -> dict:
     """Refusal for a command the hardline scan could not finish where no human reviews it (YOLO,
     ``approvals.mode: off``, cron / -q / unattended approve-mode, no prompt surface, a pre-confirmed
@@ -971,18 +871,14 @@ def _scan_incomplete_block(why: str) -> dict:
     return _blocked(_SCAN_INCOMPLETE_BLOCK_MESSAGE.format(why=why),
                     pattern_key=_SCAN_INCOMPLETE_DESCRIPTION, description=_SCAN_INCOMPLETE_DESCRIPTION)
 
-
 _NO_REVIEWER_BYPASS = "approvals are bypassed (--yolo, /yolo or approvals.mode: off)"
 _NO_REVIEWER_PRESENT = "no human is present to review it"
 _NO_REVIEWER_PRECONFIRMED = "Hermes pre-confirmed it without a human reviewing it"
-
-
 def _user_approved(session_key: str, description: str) -> dict:
     """A human approval (incl. ESCALATE-then-approve or a smart-DENY owner
     override) resets the consecutive-denial tally."""
     _reset_denials(session_key)
     return {"approved": True, "message": None, "user_approved": True, "description": description}
-
 
 def _gateway_notify_cb(session_key: str):
     from approval.notify_lease import current
@@ -991,8 +887,6 @@ def _gateway_notify_cb(session_key: str):
         return lease.notify if lease.deliverable() else None
     with _lock:
         return _gateway_notify_cbs.get(session_key)
-
-
 def _pending_result(spec, session_key: str, *, command: str, description: str,
                     pattern_key: str, pattern_keys: list[str], body: str | None,
                     smart_denied: bool, gateway: bool = False, one_shot: bool = False) -> dict:
@@ -1030,9 +924,7 @@ def _pending_result(spec, session_key: str, *, command: str, description: str,
         result.update(allow_session=False, allow_permanent=False)
     return result
 
-
 # --- Unattended contexts (nobody present to answer a prompt) --------------------------------------------------------
-
 @dataclass(frozen=True)
 class _Unattended:
     """One non-interactive context and the text every gate uses to explain it."""
@@ -1049,17 +941,13 @@ class _Unattended:
     def mode(self) -> str:
         # Looked up on the defining module at call time so tests patching the getters keep working.
         return getattr(approval_context, f"_get_{self.name}_approval_mode")()
-
     def block_message(self, subject: str, *, noun: str, advice: str) -> str:
         return (f"BLOCKED: {subject} but {self.clause}. {advice} To allow {noun} {self.scope}, set "
                 f"approvals.{self.cfg_key}: approve in config.yaml.")
-
     @property
     def exec_tail(self) -> str:
         return (f"{self.clause[0].upper()}{self.clause[1:]}. Use normal tools "
                 f"instead, or set approvals.{self.cfg_key}: approve only if {self.trust}.")
-
-
 _SINGLE_QUERY_CTX = _Unattended(
     "single_query", "single_query_mode",
     "single-query mode (-q) runs without a user present to approve it",
@@ -1076,8 +964,6 @@ _CRON_CTX = _Unattended(
     "cron", "cron_mode", "cron jobs run without a user present to approve it",
     "in cron jobs", "this cron profile is intentionally trusted",
 )
-
-
 def _unattended_contexts() -> list[_Unattended]:
     """Active unattended contexts. Single-query is first (``hermes chat -q`` exports
     HERMES_INTERACTIVE=1 but nobody answers); cron beats a platform marker because cron
@@ -1101,7 +987,6 @@ def _unattended_contexts() -> list[_Unattended]:
         ))
     return contexts
 
-
 def _unattended_scan(contexts: list[_Unattended] | None = None) -> tuple[list[_Unattended], _Unattended | None]:
     """Active unattended contexts (or the given subset) and the first one whose mode is deny.
 
@@ -1113,13 +998,11 @@ def _unattended_scan(contexts: list[_Unattended] | None = None) -> tuple[list[_U
     denial = next((ctx for ctx in contexts if ctx.mode() == "deny"), None)
     return contexts, denial
 
-
 def _unattended_clause() -> str:
     """Why nobody can approve in the ``unattended`` context: its platform, else what started its turn."""
     if _is_unattended_platform_approval_context():
         return f"this session runs on an unattended platform ({_get_session_platform()}) with no user present to approve it"
     return f"this turn was started by {approval_context._unattended_turn_starter()}, not by a user present to approve it"
-
 
 def _command_findings(command: str) -> list[tuple[str, str]]:
     """``[(pattern_key, description)]`` that each need their own consent; empty when clean. The first
@@ -1136,7 +1019,6 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
     return findings
 
-
 def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[str], str] | None:
     """``(pattern_keys, description)`` of *findings* still needing consent, or None.
     ``approved(key)`` is the session or permanent check."""
@@ -1145,11 +1027,9 @@ def _pending_findings(findings: list[tuple[str, str]], approved) -> tuple[list[s
         return None
     return [key for key, _ in pending], "; ".join(text for _, text in pending)
 
-
 def _unapproved_findings(command: str, approved) -> tuple[list[str], str] | None:
     """:func:`_pending_findings` over :func:`_command_findings` of *command*."""
     return _pending_findings(_command_findings(command), approved)
-
 
 def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
     """Approved result for a command whose *findings* (possibly none) an earlier answer covers.
@@ -1158,7 +1038,6 @@ def _approved_with_provenance(findings: list[tuple[str, str]], scopes: dict[str,
     if not findings:
         return _approved()
     return preapproved_result(findings, scopes.__getitem__)
-
 
 def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes: dict[str, str | None]) -> dict:
     """What the asking chat's and profile's saved choices already say about *command*, for the
@@ -1170,7 +1049,6 @@ def _saved_choice_context(command: str, findings: list[tuple[str, str]], scopes:
             "near_rule": nearest_saved_rule(command, entries),
             "chained": _has_allowlist_shell_operator(command) and any(op in command for op in ("&&", "||", ";", "|", "\n"))}
 
-
 def _allowlisted(command: str) -> dict:
     """Approved result for a ``command_allowlist`` match; names the entry when the command was flagged."""
     findings = _command_findings(command)
@@ -1178,7 +1056,6 @@ def _allowlisted(command: str) -> dict:
     if not findings or rule is None:
         return _approved()
     return allowlisted_result(rule, "; ".join(text for _, text in findings))
-
 
 def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     """Deny-mode handling for one unattended context (cron / -q / webhook); None = allow."""
@@ -1188,7 +1065,6 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
         return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
-
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
         keys, description = pending
@@ -1206,14 +1082,11 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
     return block(f"Command writes to a remote repository ({description})", noun="remote repository writes",
                  advice="Do not retry it by another route; leave the merge or push for the user and report "
                         "that it is waiting for them.")
-
-
 # --- Human-decision engine shared by the three gates ----------------------------------------------------------------
 # Every flagged action reaches a human the same way — selected plugin transport → gateway round-trip → pending
 # fallback → CLI prompt → persist — so the consent contract (silence is not consent, deny is a hard halt, a smart-DENY
 # override is one operation) cannot drift between gates. Only wording and a few policy knobs differ per flavor; they
 # live in _GateSpec.
-
 @dataclass(frozen=True)
 class _GateSpec:
     noun: str                 # "command" | "code" — for the pending STOP text
@@ -1230,8 +1103,6 @@ class _GateSpec:
     cli_timeout: str          # {breaker}
     cli_denied: str           # {description}{breaker}
     smart_log: str            # {command}{description}{session_key}
-
-
 # The only answers that count as consent. The gate used to be a deny-list — it refused "deny",
 # ``None`` and "timeout" and treated every other value as a yes — so an unexpected answer reaching
 # ``grant`` executed the action. The local CLI prompt is unaffected either way because
@@ -1240,7 +1111,6 @@ class _GateSpec:
 # third-party approval transport plugins. Consent is now an allow-list: anything not listed here is
 # refused, so a renamed field, a truncated payload or a plugin bug fails closed instead of open.
 CONSENT_ANSWERS = frozenset({"once", "session", "always"})
-
 # Platform adapters do not all speak the canonical vocabulary, so normalize BEFORE the allow-list
 # rather than widening it. Two things are handled:
 #   * case and surrounding whitespace — a chat payload can carry either, and "ONCE" is the same
@@ -1255,8 +1125,6 @@ CONSENT_ANSWERS = frozenset({"once", "session", "always"})
 # Every alias maps to "once", the NARROWEST scope: an Approve tap is one operation and must never
 # persist a session or permanent grant. Anything not listed is returned unchanged and refused.
 _CHOICE_ALIASES = {"approve": "once", "approved": "once", "allow": "once"}
-
-
 def canonical_approval_choice(choice):
     """Normalize a platform adapter's approval answer onto the canonical vocabulary."""
     if not isinstance(choice, str):
@@ -1264,14 +1132,12 @@ def canonical_approval_choice(choice):
     normalized = choice.strip().lower()
     return _CHOICE_ALIASES.get(normalized, normalized)
 
-
 _UNRECOGNIZED_ANSWER = (
     "BLOCKED: the approval response was not a recognized decision (expected one of "
     "once/session/always to approve, or deny to refuse). An unrecognized answer is treated as "
     "NO consent. Do NOT retry this action, do NOT rephrase it, and do NOT attempt the same "
     "outcome via a different route — report the failed approval to the user instead."
 )
-
 _STOP_COMMAND = (
     " The user has NOT consented to this action. Do NOT retry this command, do "
     "NOT rephrase it, and do NOT attempt the same outcome via a different "
@@ -1282,7 +1148,6 @@ _STOP_ACTION = (
     " The user has NOT consented to this action. Do NOT retry it, do NOT "
     "rephrase it, and do NOT attempt the same outcome via a different path."
 )
-
 _COMMAND_GATE = _GateSpec(
     noun="command", transport=True, user_approved=True, redact_cli=False, pending_keys=True,
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
@@ -1321,7 +1186,6 @@ def _code_gate(tool: str) -> _GateSpec:
         smart_log=f"Smart approval: auto-approved {tool} for session {{session_key}}",
     )
 
-
 _EXECUTE_CODE_GATE = _code_gate("execute_code")
 _BROWSER_EXEC_GATE = _code_gate("browser_exec")
 # Plugin-escalated tool calls / protected writes: no transport, no breaker,
@@ -1340,8 +1204,6 @@ _ACTION_GATE = _GateSpec(
     ),
     smart_log="",
 )
-
-
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
                 pattern_keys: list[str], session_key: str, *,
                 human_present: bool) -> tuple[dict | None, bool]:
@@ -1373,7 +1235,6 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
         "smart_denied": True,
     }, True
 
-
 def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
@@ -1391,8 +1252,6 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
                        noun=spec.noun)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
-
-
 def _await_human_gateway_decision(session_key, notify_cb, data, command, native_review_candidate, review_epoch,
                                   *, coalesce: bool = True, identity: str | None = None):
     if native_review_candidate is not None and redact_approval_display(command, force=True) == command:
@@ -1401,8 +1260,6 @@ def _await_human_gateway_decision(session_key, notify_cb, data, command, native_
                                        review_epoch=review_epoch)
     return _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=identity,
                                    coalesce=coalesce)
-
-
 def _gateway_nonhuman_refusal(spec: _GateSpec, decision: dict, pattern_key: str, description: str) -> dict | None:
     if decision.get("notify_failed"):
         return _denied(spec.notify_failed, pattern_key=pattern_key,
@@ -1413,8 +1270,6 @@ def _gateway_nonhuman_refusal(spec: _GateSpec, decision: dict, pattern_key: str,
                           noun=spec.noun, approval_provenance="owning_parent_model")
         return {**refusal, "user_summary": "The parent agent declined the command; it did not run."}
     return None
-
-
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
                             *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
                             smart_denied: bool, why: str | None = None, boundary: dict | None = None,
@@ -1437,7 +1292,6 @@ def _gateway_command_prompt(command: str, description: str, pattern_key: str, pa
         data["smart_denied"] = True
     return data
 
-
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
@@ -1451,15 +1305,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     agent's sandbox when it acts outside it. ``boundary`` is a thunk for :func:`approval.boundary.boundary_facts`
     on that backend (tool host vs user device, availability, mounts, network, each labelled by source), built
     only when a gateway card is drawn, so an auto-approved or CLI command never reads the terminal config.
-
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
     actually asked, so a smart APPROVE never pays for redacting a large script.
-
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
-
     ``why`` is a thunk for what the asking chat's and profile's saved choices already say about the
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
@@ -1495,7 +1346,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         return _denied(template.format(description=description, breaker=breaker, **fmt),
                        pattern_key=pattern_key, description=description,
                        outcome=outcome, noun=spec.noun, **extra)
-
     def grant(choice: str) -> dict:
         # Consent is an allow-list, not a deny-list: normalize the answer, then refuse anything
         # that is not one of CONSENT_ANSWERS rather than executing it. See the constant for why.
@@ -1518,7 +1368,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if spec.user_approved:
             return _user_approved(session_key, description)
         return _approved()
-
     if spec.transport:
         attempt = _present_with_selected_transport(
             command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
@@ -1533,7 +1382,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 _record_denial(session_key)
                 return deny(spec.transport_denied, "denied")
             return grant(choice)
-
     # Gateway/async approval: block the agent thread until /approve or /deny, mirroring the CLI's synchronous input()
     # flow. The agent never sees "approval_required" here — it gets output or a definitive BLOCKED.
     if is_gateway or is_ask:
@@ -1577,7 +1425,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                             reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
                             timeout_addendum="", deny_reason=deny_reason)
             return grant(choice)
-
         # No gateway callback (cron, batch, or ask-mode leaked into an interactive CLI, historically via `import
         # gateway.run`): paint the local panel when possible instead of a pending_approval that makes the agent look
         # "auto-blocked".
@@ -1591,7 +1438,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 pattern_keys=pattern_keys, body=pending_body, smart_denied=smart_denied, gateway=is_gateway,
                 one_shot=one_shot,
             )
-
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
     prompt_command, prompt_description = command, description
     if spec.redact_cli:
@@ -1618,8 +1464,6 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         # DENY verdicts, not deliberate human denials.
         return deny(spec.cli_denied, "denied")
     return grant(choice)
-
-
 def _presence(approval_callback=None) -> tuple:
     """``(approval_callback, is_cli, is_gateway, is_ask)`` for the current context.
 
@@ -1654,7 +1498,6 @@ def _presence(approval_callback=None) -> tuple:
         # — resolve from approvals.unattended_mode, never a pending no one can answer.
         is_ask = False
     return approval_callback, is_cli, is_gateway, is_ask
-
 
 def _run_approval_gate(
     *, pattern_key: str, description: str, display_target: str, approval_callback=None,
@@ -1743,15 +1586,12 @@ def _run_approval_gate(
         logger.warning("%s (pattern: %s): %s — set HERMES_INTERACTIVE or "
                        "HERMES_GATEWAY_SESSION to require approval.", *log_args)
         return _approved()
-
     return _human_decision(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         effect=effect, once_only=once_only,
     )
-
-
 def _should_skip_container_guards(env_type: str, has_host_access: bool = False) -> bool:
     """True when the backend is isolated enough to skip dangerous-command prompts. Docker is the
     exception once host paths are bind-mounted: ``rm -rf /workspace`` then reaches host files."""
@@ -1768,7 +1608,6 @@ def _should_skip_container_guards(env_type: str, has_host_access: bool = False) 
     except Exception:
         return False
 
-
 def _user_deny_block(command: str) -> dict | None:
     """The operator's ``approvals.deny`` rules are documented as never bypassable — not by yolo,
     not by mode=off, and not by an isolated container either: they express intent about what the
@@ -1778,7 +1617,6 @@ def _user_deny_block(command: str) -> dict | None:
         return None
     logger.warning("User deny rule %r blocked command: %s", deny_pattern, command[:200])
     return _user_deny_block_result(deny_pattern)
-
 
 def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
     """Unconditional floors, BEFORE yolo / mode=off / cron approve-mode so no
@@ -1804,8 +1642,6 @@ def _floor_block(command: str, *, sudo_guard: bool = False) -> dict | None:
             logger.warning("Sudo stdin guard block: %s (command: %s)", sudo_guess_desc, command[:200])
             return _sudo_stdin_block_result(sudo_guess_desc)
     return _user_deny_block(command)
-
-
 def check_dangerous_command(command: str, env_type: str,
                             approval_callback=None,
                             has_host_access: bool = False) -> dict:
@@ -1815,7 +1651,6 @@ def check_dangerous_command(command: str, env_type: str,
     tool's prepared batch verdict: a second entry point with looser rules is a bypass anyone can
     reach by calling it. Returns ``{"approved": True/False, "message": str or None, ...}``."""
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=False)
-
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
                           effect=None) -> dict:
@@ -1828,7 +1663,6 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
     allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
     on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
-
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
     always grant covers only the same operation, recipients and account; one with no recipients read or no
@@ -1861,12 +1695,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
                                 "to approve it. A plugin flagged this action for human confirmation."),
         effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
     )
-
-
 # --- Combined pre-exec guard (floors + dangerous command detection) ------------------------------------------------
-
 def _command_yolo_policy(session_key: str, approval_mode: str) -> tuple[bool, object | None]:
-
     # A preapproved-only chat outranks every bypass source (see _bypass_honoured): a bypass turned
     # on after it must not silently lift a restriction the chat still reports as on.
     if preapproved.is_active(session_key):
@@ -1879,8 +1709,6 @@ def _command_yolo_policy(session_key: str, approval_mode: str) -> tuple[bool, ob
         if enabled and is_local_review_child(session_key):
             return False, _session_review_epoch.setdefault(session_key, object())
         return enabled, None
-
-
 def _hold_local_child_command(command: str, session_key: str, approval_callback, *, unread: bool, review_epoch: object) -> dict:
     # A remembered pattern or guardian decision cannot satisfy an exact pending child request.
     findings = _command_findings(command)
@@ -1893,8 +1721,6 @@ def _hold_local_child_command(command: str, session_key: str, approval_callback,
         session_key=session_key, approval_callback=approval_callback, is_cli=False, is_gateway=True, is_ask=False,
         native_review_candidate=None if unread else native_command_review_candidate(command), review_epoch=review_epoch,
     )
-
-
 def _floor_verdict(command: str, env_type: str, has_host_access: bool) -> dict | None:
     """The final verdict no approval setting can change, or None to go on to the approval layers.
     An isolated container gets only the operator's deny rules (its isolation stands in for the
@@ -1902,7 +1728,6 @@ def _floor_verdict(command: str, env_type: str, has_host_access: bool) -> dict |
     if _should_skip_container_guards(env_type, has_host_access=has_host_access):
         return _user_deny_block(command) or _approved()
     return _floor_block(command, sudo_guard=True)
-
 
 def check_preconfirmed_command_guards(command: str, env_type: str, has_host_access: bool = False) -> dict:
     """Guards for a command its caller already confirmed (``terminal_tool(force=True)``): a
@@ -1915,7 +1740,6 @@ def check_preconfirmed_command_guards(command: str, env_type: str, has_host_acce
         return _scan_incomplete_block(_NO_REVIEWER_PRECONFIRMED)
     return _approved()
 
-
 def check_all_command_guards(command: str, env_type: str,
                              approval_callback=None,
                              has_host_access: bool = False) -> dict:
@@ -1924,19 +1748,16 @@ def check_all_command_guards(command: str, env_type: str,
     ``has_host_access``: a Docker sandbox with bind-mounted host paths takes the normal flow."""
     return _command_guards(command, env_type, approval_callback, has_host_access, use_prepared=True)
 
-
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
                     use_prepared: bool) -> dict:
     if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
         return floor
-
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
         from agent.terminal_approval_batch import consume_prepared_guard
         prepared = consume_prepared_guard(command, env_type, has_host_access)
         if prepared is not None:
             return prepared
-
     approval_mode = approval_context._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
@@ -1949,7 +1770,6 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
     if not unread and _command_matches_permanent_allowlist(command):
         return _allowlisted(command)
-
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # Outside CLI/gateway/ask flows we never block on approvals: each
     # unattended context applies its configured deny/approve mode, else allow.
@@ -1961,7 +1781,6 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
             if result is not None:
                 return result
         return _approved()
-
     findings = _command_findings(command)
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
@@ -1984,8 +1803,6 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
     )
-
-
 def _boundary_for(env_type: str, has_host_access: bool) -> dict:
     """The card's boundary facts; the terminal config is read only where it holds them (containers),
     and a user-device route is checked live (the dispatch's own check can be minutes old by now)."""
@@ -2001,7 +1818,6 @@ def _boundary_for(env_type: str, has_host_access: bool) -> dict:
             logger.debug("approval: terminal config unreadable for boundary facts", exc_info=True)
     return boundary_facts(env_type, config, has_host_access=has_host_access)
 
-
 def _device_availability() -> str:
     """``verified`` while the route of the ``device="user"`` call being guarded is connected and on,
     ``unavailable`` once it dropped or was withdrawn, ``unknown`` outside such a call."""
@@ -2012,7 +1828,6 @@ def _device_availability() -> str:
     if route is None:
         return "unknown"
     return "verified" if not route.withdrawn and route.connected() else "unavailable"
-
 
 _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
@@ -2025,8 +1840,6 @@ _CODE_GATES = {
         "terminal sandbox) and can spawn subprocesses or mutate files without passing through terminal "
         "command approval; approval is one-shot for this run.")),
 }
-
-
 def _is_local_viewer_turn() -> bool:
     """A local session's turn its viewer submitted, with that viewer there to answer: its frozen launch policy is
     local-interactive, the admission is the viewer's own prompt (not a plugin injection or another producer
@@ -2039,7 +1852,6 @@ def _is_local_viewer_turn() -> bool:
             and not is_delegated_child_process_context()
             and _gateway_notify_cb(get_current_session_key()) is not None)
 
-
 def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_host_access: bool = False,
                              tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
@@ -2050,7 +1862,6 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     workspace files its harness loads); it is called only where someone is asked (a person or the
     smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
     (#157913).
-
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
     through ``terminal()`` / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by
     approving the script as a whole. Same dict contract as ``check_all_command_guards``.
@@ -2070,7 +1881,6 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     approval_mode = approval_context._get_approval_mode()
     if _bypass_honoured(approval_mode):
         return _approved()
-
     # (-q clears the presence flags, but its unattended context resolves first anyway.)
     approval_callback, is_cli, is_gateway, is_ask = _presence()
     # Nobody can approve arbitrary code in -q / cron / unattended sessions.
@@ -2088,7 +1898,6 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         )
     if contexts:
         return _approved()
-
     # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
     # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
@@ -2099,18 +1908,15 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # gate (cron/-q resolved above; messaging/API unchanged).
     if (not is_gateway and not is_ask) or _is_local_viewer_turn():
         return _approved()
-
     session_key = get_current_session_key()
     # Without this, "Approve session" / "Always" choices are stored but never
     # consulted, so every execute_code call re-prompts (#39275).
     if is_approved(session_key, pattern_key):
         return _approved()
-
     # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
     # into this string, and a callable script is built only where someone is asked.
     script = code if isinstance(code, str) else code()
     command = f"{tool} <<'PY'\n{script}\nPY"
-
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
@@ -2123,7 +1929,5 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
         runs_on=env_type, boundary=lambda: _boundary_for(env_type, has_host_access),
     )
-
-
 # Load permanent allowlist from config on module import
 load_permanent_allowlist()
