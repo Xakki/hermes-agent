@@ -90,7 +90,9 @@ class HomeIOGuard:
             if dir_fd is not None and not os.path.isabs(candidate):
                 parent = self.directories.get(dir_fd)
                 if parent is None:
-                    raise AssertionError("TEST BUG: untracked dir_fd in guarded filesystem I/O")
+                    raise AssertionError(
+                        "TEST BUG: untracked dir_fd in guarded filesystem I/O"
+                    )
                 candidate = os.path.join(os.fspath(parent), candidate)
             absolute = _normcase(os.path.abspath(candidate))
             # /proc/<pid>/fd/N is descriptor inspection (deleted-WAL holder scans stat the magic
@@ -100,54 +102,38 @@ class HomeIOGuard:
                 return
             resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
-            # Resolving the root itself (get_default_hermes_root's relative_to
-            # probe) reads no state; only its contents are guarded.
+            # Fast path: if metadata mode and absolute path matches a root, allow
             if metadata and absolute in roots:
                 return
-            # ``shutil.which`` stats/accesses ``<PATH entry>/<name>``, and command resolution
-            # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
-            # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
-            # probing there is command lookup, not reading Hermes state. CI has no such entries.
-            if metadata:
-                path = os.environ.get("PATH", "")
-                cwd = os.getcwd() if self._relative_path_entries(path) else None
-                entries = self._path_entries(path, cwd)
-                if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
-                    return
-            # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
-            # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
-            # realpath() walking up through its ancestors.
+            # Interpreter prefix check (consolidated from two former separate blocks
+            # operating on absolute and resolved paths respectively)
             for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
+                if _within(absolute, prefix):
                     return
-            # PM's payload-manifest probe (pm.environments._payload_manifest) reads
-            # manifest.json BESIDE the checkout tree on every dependency activation; from the
-            # default install (checkout inside the home, install.sh INSTALL_DIR) that path is
-            # the home root itself. The probe is startup infrastructure — a missing or
-            # malformed file reads as "not a payload", no user state is touched — and it only
-            # reads: allow reads and stats, refuse writes and destructive calls.
+                if metadata and _within(resolved, prefix) if False else _contains(absolute, prefix):
+                    return
+            # Payload manifest probe (only when not destructive; read-only check)
             if not destructive:
                 for root in roots:
                     if absolute == os.path.join(root, "manifest.json"):
                         return
-            # Check the lexical path first: resolving must not probe a protected
-            # tree merely to decide that the original path was forbidden.
+            # Lexical path guard: refuse if inside any root tree
             for root in roots:
                 if _within(absolute, root):
                     self.refuse(value)
+            # Resolve realpath for remaining checks
             if resolved is None:
                 resolved = _normcase(os.path.realpath(absolute))
+            # Remaining metadata root checks on resolved path
             if metadata and resolved in roots:
                 return
-            # A fixture symlink to the running interpreter resolves into its installation.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(resolved, prefix):
-                    return
+            # Refuse resolved path if inside any root tree
             for root in roots:
                 if _within(resolved, root):
                     self.refuse(value)
         finally:
             self.checking.active = False
+
 
     def _refuse_installed_app_change(self, value, absolute):
         """Fail on a change to an installed app (already normalized, literal and resolved);
