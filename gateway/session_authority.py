@@ -1691,7 +1691,6 @@ class SessionAuthority:
             self._pause(ref, 'runtime_draining')
             return True
         return False
-
     async def _refuse_head(self, ref, admission_id, reason):
         """Settle the queued head a preclaim check refused as cancelled: its waiters get *reason* (the
         ingress notice, the API's refusal) and its successors revalidate on their own merits."""
@@ -1717,7 +1716,6 @@ class SessionAuthority:
         from gateway.session_ingress_media import release_admission_media
         await asyncio.to_thread(release_admission_media, store, admission_id)
         return True
-
     async def _claim_with_retry(self, ref, live):
         """The drain's next ``(row, first)``, waiting out transient storage and a classic turn on the
         route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
@@ -1808,7 +1806,6 @@ class SessionAuthority:
             if self._drain_stopping(ref, live):
                 return None
             await asyncio.sleep(_CLAIM_RETRY_MIN_S)
-
     async def _execute_claimed(self, ref, live, row, *, resume=None):
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
@@ -1852,7 +1849,6 @@ class SessionAuthority:
             import logging
             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
             return 'The admitted turn failed.', 'failed'
-
     async def _drain(self, ref):
         live = self.sessions[ref.session_id]
         while True:
@@ -1887,12 +1883,10 @@ class SessionAuthority:
                 return
             if not await self._run_claimed(ref, live, row):
                 return
-
     async def _run_claimed(self, ref, live, row, *, resume=None):
         """Execute and settle one claimed admission; False when the drain must stop after it."""
         from gateway.session_settlement_recovery import run_claimed_admission
         return await run_claimed_admission(self, ref, live, row, resume=resume)
-
     @staticmethod
     async def _run_deferred_reset(route, reset):
         """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
@@ -1903,7 +1897,6 @@ class SessionAuthority:
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
-
     async def _resolve_settled_waiter(self, admission_id, response):
         """Hand the settled reply to its waiter. The adapter sending it adopted the turn's crash marker
         and releases it once the reply is ledgered (seconds with auto-TTS); a follower claimed before
@@ -1920,11 +1913,8 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
 def backfill_legacy_session_owners(store):
     """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
     The owner is the only writer while it holds the profile, so the offline REST backfill is
     refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
     and never overwrites an owner, so every start runs it. A store outside the profile tree has
@@ -1944,8 +1934,6 @@ def backfill_legacy_session_owners(store):
     if stamped:
         logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
     return stamped
-
-
 def backfill_compression_created_sources(store):
     """List conversations compressed before write-time stamping under their surface again: a chain
     root without a created_source takes its nearest stamped continuation's. Idempotent and never
@@ -1961,11 +1949,8 @@ def backfill_compression_created_sources(store):
     if stamped:
         logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
     return stamped
-
-
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
     """Call after exclusive profile ownership, before connecting adapters/API.
-
     ``register=False`` builds a served secondary's authority without making it the runner's
     launch authority (``runner.session_authority``); the per-home registry owns the lookup.
     ``persistence`` is the profile's storage interface handle; without one the authority takes the handle

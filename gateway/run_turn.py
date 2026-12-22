@@ -1084,14 +1084,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             from tools.tts_tool import _load_tts_config
             _stts_consumer = StreamingTTSConsumer(
                 adapter=_stts_adapter, chat_id=source.chat_id, tts_config=_load_tts_config(),
-                loop=self._gateway_loop or asyncio.get_event_loop(),
+                loop=self._gateway_loop or asyncio.get_running_loop(),
                 metadata=_status_thread_metadata,
             )
             if _stts_consumer.active:
                 streaming_tts_consumer_holder[0] = _stts_consumer
                 _stts_consumer.start()
         except Exception as _stts_err:
-            logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
+            logger.exception("Could not set up streaming TTS consumer: %s", _stts_err)
 
     async def _run_agent_track_agent(self, turn_ctx: TurnContext) -> None:
         """Track this agent as running for the session (interrupt support) once it is created — only
