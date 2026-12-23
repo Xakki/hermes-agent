@@ -411,7 +411,7 @@ function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: 
   const labels = S.resumeWorkspace
   const values = [
     [labels.cwd, row.cwd],
-    [labels.repo, row.git_repo_root],
+    ["", row.git_repo_root],
     [labels.branch, row.git_branch],
     [labels.started, relativeSessionAge(row.started_at ?? undefined)],
     [labels.activity, relativeSessionAge(row.last_activity_at ?? undefined)],
