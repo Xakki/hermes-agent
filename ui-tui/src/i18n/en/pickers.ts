@@ -145,7 +145,6 @@ export const pickersEn = {
       },
       resumeWorkspace: {
         cwd: 'Cwd',
-        repo: 'Git root',
         branch: 'Branch',
         started: 'Started',
         activity: 'Activity',

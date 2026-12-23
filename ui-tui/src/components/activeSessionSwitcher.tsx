@@ -290,7 +290,7 @@ function OrchestratorHintSegments({ segments, t }: OrchestratorHintTextProps) {
     </>
   )
 }
-
+    <Text color={orchestratorHintSegmentColor(t, "text")} wrap="truncate-start">
 function OrchestratorHintText({ segments, t }: OrchestratorHintTextProps) {
   return (
     <Text color={orchestratorHintSegmentColor(t, 'text')} wrap="truncate-end">
@@ -424,7 +424,7 @@ function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: 
     <Box key={line} paddingLeft={3}>
       {values.slice(line * columns, (line + 1) * columns).map(([label, value], index) => (
         <Box key={index} paddingRight={1} width={columnWidth}>
-          <Text color={color} wrap="truncate-end">
+          <Text color={color} wrap="truncate-start">
             {label ? `${label}: ` : ''}{value || '—'}
           </Text>
         </Box>
@@ -486,7 +486,7 @@ function DraftRow({ draft, model, onClick, resumePicker, selected, t }: DraftRow
   if (resumePicker) {
     return (
       <Box backgroundColor={style?.backgroundColor} onClick={onClick} width="100%">
-        <Text color={color ?? t.color.label} wrap="truncate-end">{arrow}{S.newRowMarker} {title}</Text>
+        <Text color={color ?? t.color.label} wrap="truncate-start">{arrow}{S.newRowMarker} {title}</Text>
       </Box>
     )
   }
@@ -500,16 +500,16 @@ function DraftRow({ draft, model, onClick, resumePicker, selected, t }: DraftRow
         <Text bold={selected} color={markerColor}>{'+'.padStart(2)}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={11}>
-        <Text bold={selected} color={markerColor} wrap="truncate-end">{S.row.new}</Text>
+        <Text bold={selected} color={markerColor} wrap="truncate-start">{S.row.new}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={11}>
-        <Text color={color ?? t.color.muted} wrap="truncate-end">{S.row.draft}</Text>
+        <Text color={color ?? t.color.muted} wrap="truncate-start">{S.row.draft}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={18}>
-        <Text color={color ?? t.color.muted} wrap="truncate-end">{draftModelDisplayLabel(model)}</Text>
+        <Text color={color ?? t.color.muted} wrap="truncate-start">{draftModelDisplayLabel(model)}</Text>
       </Box>
       <Box flexGrow={1} flexShrink={1} minWidth={0}>
-        <Text bold={selected} color={color ?? t.color.muted} wrap="truncate-end">{title}</Text>
+        <Text bold={selected} color={color ?? t.color.muted} wrap="truncate-start">{title}</Text>
       </Box>
     </Box>
   )
@@ -541,7 +541,7 @@ function ResumeRow(props: ResumeRowProps) {
 
   return (
     <Box backgroundColor={style?.backgroundColor} flexDirection="column" onClick={onClick} width="100%">
-      <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-end">
+      <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-start">
         {selected ? '▸ ' : '  '}{index}. {status && `${STATUS_GLYPH[status] ?? '·'} `}{title}
         {current ? ` (${S.row.current})` : ''}
       </Text>
