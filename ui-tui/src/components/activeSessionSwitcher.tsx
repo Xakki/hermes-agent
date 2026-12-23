@@ -329,7 +329,7 @@ const resumeColumnsPerLine = (width: number) => (width >= 90 ? 6 : width >= 62 ?
 function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
   const { stdout } = useStdout()
   const columns = stdout?.columns ?? 80
-  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns - 6))
+  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns + 4)) // Owner: +10 visible width for CWD display (was columns - 6)
   const terminalWidth = columns - 2
   const width = clampOverlayWidth(preferredWidth, resumePicker ? Math.min(maxWidth ?? terminalWidth, terminalWidth) : maxWidth)
   const linesPerRow = 1 + 6 / resumeColumnsPerLine(width)
