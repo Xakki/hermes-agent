@@ -324,7 +324,20 @@ const resolveResumeSelector = async (gw: GatewayClient, sessionId: string | null
   return info?.cwd?.trim() ? { workspace_cwd: info.cwd } : null
 }
 
-const resumeColumnsPerLine = (width: number) => (width >= 90 ? 6 : width >= 62 ? 3 : width >= 38 ? 2 : 1)
+const resumeColumnsPerLine = (width: number): number => {
+  // Ensure Cwd metadata column is at least 80 chars when layout allows.
+  // Fewer columns at wider widths so each column gets sufficient width.
+  if (width >= 256) {
+    return 1   // 252+ chars per column
+  } else if (width >= 164) {
+    return 2    // 160+ chars per column
+  } else if (width >= 90) {
+    return 3     // 86+ chars per column (meets 80-min)
+  } else if (width >= 50) {
+    return 2     // ~48+ chars per column
+  }
+  return 1                      // full width for narrow terminals
+}
 
 function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
   const { stdout } = useStdout()

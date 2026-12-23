@@ -9,6 +9,7 @@ import contextlib
 from .method_ctx import HandlerRegistry, bind_module
 from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
+from .session_workdir import _workdir_valid_generation
 from .resume import read_history as _resume_read_history
 
 _registry = HandlerRegistry()
@@ -102,6 +103,31 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
     """Compact session.list row; ``tip_row``/``resolved_id`` come from the compression tip.
     ``persistence`` adds ``live_message_count`` (see ``_display_count_field``)."""
     tip_row = tip_row or row
+    # Ensure git_branch is populated when available: trigger lazy enrichment
+    # if the tip row lacks git metadata (happens for rows persisted before the
+    # enrichment probe ran, or on first resume before the daemon thread completes).
+    if not tip_row.get("git_branch") and not tip_row.get("git_repo_root"):
+        # Use the same hydration path as _hydrate_session_cwd so the git probe
+        # runs and persists the fields for future renders.
+        from tui_gateway.server import _get_db, _persistence_for, _resumable_stored_cwd
+        import contextlib
+        db = _get_db()
+        if db is not None:
+            try:
+                with _persistence_for(db) as persistence_inner:
+                    row_db = persistence_inner.sessions.get(row["id"]) if persistence_inner is not None else None
+                    if row_db and _resumable_stored_cwd(row_db.cwd, row.get("profile_home")):
+                        # Claim a generation and schedule the git probe; the daemon thread
+                        # will persist the fields, and this summary will pick them up on next call.
+                        generation = persistence_inner.sessions.update_cwd(
+                            row["id"], row_db.cwd)
+                        if generation and _workdir_valid_generation(generation):
+                            _persist_session_git_meta({
+                                "session_key": row["id"],
+                                "profile_home": row_db.profile_home,
+                            }, row_db.cwd, generation)
+            except Exception:
+                logger.debug("failed to enrich git branch in _session_row_summary", exc_info=True)
     return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
             "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
             "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
