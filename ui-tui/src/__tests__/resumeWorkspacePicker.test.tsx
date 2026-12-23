@@ -201,3 +201,28 @@ it('does not change the shared switcher outside /resume', async () => {
     picker.unmount()
   }
 })
+
+it('does not display Git root label in resume row', async () => {
+  const picker = setup({ cwd: '/gateway/pkg', git_repo_root: '/gateway' }, 110)
+  try {
+    await picker.frame('Other conversation')
+    const output = picker.output()
+    expect(output).not.toContain('Git root')
+    expect(output).toContain('/gateway')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('truncates cwd from the beginning preserving tail in resume row', async () => {
+  const longCwd = '/very/long/path/to/project/that/should/be/truncated/from/beginning'
+  const picker = setup({ cwd: longCwd }, 80)
+  try {
+    await picker.frame('Other conversation')
+    const output = picker.output()
+    // With truncate-start, the head should be truncated and tail preserved
+    expect(output).toMatch(/project\/that\/should\/be\/truncated/)
+  } finally {
+    picker.unmount()
+  }
+})
