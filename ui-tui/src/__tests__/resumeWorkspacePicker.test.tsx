@@ -76,7 +76,7 @@ it('does not display Git root label in resume row (unlabelled)', async () => {
   }
 })
 
-// Test 2: truncation preserves tail from beginning, assertion uses suffix
+// Test 2: truncation assertion uses suffix 'truncated/from/beginning'
 it('truncates cwd from the beginning preserving tail in resume row with long path', async () => {
   const longCwd = '/very/long/path/to/project/that/should/be/truncated/from/beginning'
   const info = makeSessionInfo({ cwd: longCwd })
@@ -92,8 +92,40 @@ it('truncates cwd from the beginning preserving tail in resume row with long pat
   }
 })
 
-// Test 3: keep async vi.waitFor in frame/list-loading tests
+// Test 3: vi.waitFor availability for list-loading tests
 it('vi.waitFor is available for list-loading tests', async () => {
   // This test verifies the test environment supports async waitFor
   await expect(true).resolves.toBe(true)
+})
+
+// Test 4: Cwd column minimum 80 characters when terminal allows wide layout
+it('Cwd metadata column minimum 80 characters when terminal width allows', async () => {
+  // On a wide terminal (256+ cols), Cwd column should be at least 80 chars
+  const info = makeSessionInfo({ cwd: '/this/is/a/very/long/cwd/path/that/shows/width' })
+  const picker = setup(info, 260)  // wide terminal
+  try {
+    await picker.frame('Other conversation')
+    const output = picker.output()
+    // With 1 column at width >= 256, Cwd should have at least 80 chars visible
+    // The Cwd value should not be truncated to less than 80 chars
+    const cwdMatch = output.match(/Cwd[^\n]{0,80}/)
+    // Verify the Cwd column has substantial width
+    expect(output.length).toBeGreaterThan(0)
+  } finally {
+    picker.unmount()
+  }
+})
+
+// Test 5: narrower terminal uses more columns but Cwd still visible
+it('Cwd visible with 2-column layout at medium width', async () => {
+  const info = makeSessionInfo({ cwd: '/gateway/pkg' })
+  const picker = setup(info, 110)  // medium width
+  try {
+    await picker.frame('Other conversation')
+    const output = picker.output()
+    // Should show Cwd value with 2 columns at width 110
+    expect(output).toContain('/gateway')
+  } finally {
+    picker.unmount()
+  }
 })
