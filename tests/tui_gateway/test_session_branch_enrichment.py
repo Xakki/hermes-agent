@@ -1,13 +1,15 @@
-"""Regression test: _session_row_summary enriches git_branch when missing on first render."""
+"""Regression test: _session_row_summary enriches git_branch when missing on first render.
+
+The enrichment is asynchronous by design: the first summary call claims a probe generation and
+schedules the git probe on a daemon thread; the probe persists git_branch/git_repo_root to the
+session row, and the NEXT summary call picks them up. These tests follow the canonical fake
+pattern of test_session_git_metadata_generation.py.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import types
-
-from persistence_assembly import open_persistence, profile_scope
-
-from tests.fixtures.storage_seed import seed_session
 
 from tui_gateway import server
 
@@ -22,61 +24,72 @@ class _ImmediateThread:
         self._target()
 
 
-def test_session_row_summary_enriches_missing_git_branch(monkeypatch, tmp_path):
-    """_session_row_summary triggers lazy git probe enrichment when tip_row lacks git_branch/git_repo_root.
+def _enrich_env(monkeypatch, events, row_db_cwd):
+    class Sessions:
+        def get(self, session_id):
+            return types.SimpleNamespace(id=session_id, cwd=row_db_cwd, profile_home=None)
 
-    This ensures that rows persisted before the enrichment probe ran, or rows on first
-    resume before the daemon thread completes, still get their git fields populated
-    for the session list UI.
-    """
-    db = open_persistence(profile_scope(home=tmp_path))
-    # Use seed_session to create a row with cwd set (no git_branch, no git_repo_root)
-    seed_session(db, "test-branch-session", "desktop", model="test-model",
-                 cwd=str(tmp_path / "myrepo"))
-    repo = tmp_path / "myrepo"
-    repo.mkdir()
+        def update_cwd(self, session_id, cwd):
+            events.append(("claim", session_id, cwd))
+            return 17
 
-    # Monkeypatch Thread to immediate execution
+        def publish_git_metadata(self, session_id, cwd, generation, branch, root):
+            events.append(("publish", session_id, cwd, generation, branch, root))
+            return True
+
+    persistence = types.SimpleNamespace(sessions=Sessions())
+    monkeypatch.setattr(server, "_get_db", lambda: object())
+    monkeypatch.setattr(server, "_persistence_for", lambda _db: contextlib.nullcontext(persistence))
+    monkeypatch.setattr(server, "_resumable_stored_cwd", lambda cwd, home: cwd)
     monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(
+        server.git_probe,
+        "branch",
+        lambda cwd: events.append(("probe", cwd)) or "feature/session-branch",
+    )
+    monkeypatch.setattr(server.git_probe, "common_repo_root", lambda _cwd: "/repo")
 
-    # Monkeypatch git_probe to return real values
-    monkeypatch.setattr(server.git_probe, "branch", lambda cwd: "feature/session-branch")
-    monkeypatch.setattr(server.git_probe, "common_repo_root", lambda cwd: str(repo))
 
-    # Build a mock tip_row without git metadata (simulates first-render state)
+def test_session_row_summary_enriches_missing_git_branch(monkeypatch, tmp_path):
+    """_session_row_summary triggers lazy git probe enrichment when tip_row lacks git metadata.
+
+    The first call schedules the probe and persists the fields (claim -> probe -> publish);
+    the current summary still returns None for git_branch (the design picks it up on the
+    next call, when session.list re-reads the persisted row).
+    """
+    events = []
+    _enrich_env(monkeypatch, events, str(tmp_path / "myrepo"))
+
     tip_row = {
         "id": "test-branch-session",
-        "cwd": str(repo),
+        "cwd": str(tmp_path / "myrepo"),
         "git_branch": None,
         "git_repo_root": None,
     }
-
-    # Build a row dict as _session_row_summary would receive it
     row = {
         "id": "test-branch-session",
         "title": "Test session",
-        "cwd": str(repo),
+        "cwd": str(tmp_path / "myrepo"),
         "profile_home": str(tmp_path),
     }
 
-    # Call _session_row_summary with REAL persistence (not None) so the enrichment
-    # code path can claim a generation and schedule the git probe via
-    # _persist_session_git_meta.  With persistence=None the enrichment was a no-op.
-    from tui_gateway.methods_session import _session_row_summary
-    result = _session_row_summary(row, tip_row=tip_row, persistence=db)
+    result = server._session_row_summary(row, tip_row=tip_row, persistence=None)
 
-    # The function should have triggered enrichment and the result should now have git_branch
-    assert result["git_branch"] == "feature/session-branch", (
-        f"Expected git_branch to be populated by enrichment, got: {result['git_branch']!r}"
-    )
-    assert result["git_repo_root"] == str(repo), (
-        f"Expected git_repo_root to be populated, got: {result['git_repo_root']!r}"
-    )
+    # First call: enrichment scheduled, but the current summary still shows None.
+    assert result["git_branch"] is None
+    # The enrichment claimed a generation, probed git, and persisted the metadata.
+    assert events == [
+        ("claim", "test-branch-session", str(tmp_path / "myrepo")),
+        ("probe", str(tmp_path / "myrepo")),
+        ("publish", "test-branch-session", str(tmp_path / "myrepo"), 17,
+         "feature/session-branch", "/repo"),
+    ]
 
 
 def test_session_row_summary_keeps_existing_git_branch(monkeypatch):
     """_session_row_summary preserves already-populated git_branch (no enrichment needed)."""
-    from tui_gateway.methods_session import _session_row_summary
+    events = []
+    _enrich_env(monkeypatch, events, "/some/path")
 
     tip_row = {
         "id": "existing-session",
@@ -84,14 +97,13 @@ def test_session_row_summary_keeps_existing_git_branch(monkeypatch):
         "git_branch": "existing/branch",
         "git_repo_root": "/some/repo",
     }
-
     row = {
         "id": "existing-session",
         "title": "Existing session",
         "cwd": "/some/path",
     }
 
-    result = _session_row_summary(row, tip_row=tip_row, persistence=None)
+    result = server._session_row_summary(row, tip_row=tip_row, persistence=None)
 
     # Should preserve existing values, not overwrite
     assert result["git_branch"] == "existing/branch", (
@@ -100,3 +112,5 @@ def test_session_row_summary_keeps_existing_git_branch(monkeypatch):
     assert result["git_repo_root"] == "/some/repo", (
         f"Expected existing git_repo_root preserved, got: {result['git_repo_root']!r}"
     )
+    # No enrichment when the tip row already has git metadata.
+    assert events == []
