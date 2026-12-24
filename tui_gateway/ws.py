@@ -547,7 +547,8 @@ async def _settle(tasks: set[asyncio.Task], *, cancel: bool, bounded: bool) -> N
 class _WSDispatchLanes:
     """One connection's dispatch lanes and their teardown.
 
-    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order;
+    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order, the head dispatching as
+      ``serial_task`` so reads behind a long handler still start (the next serial frame joins it);
     * control lane (``_WS_CONTROL_METHODS``): ``control_pending`` drained by ``control_dispatcher``, so a
       Stop / correction never waits on the serial lane's in-flight handler;
     * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
@@ -572,6 +573,9 @@ class _WSDispatchLanes:
         self.control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
         self.dispatcher: asyncio.Task | None = None
         self.control_dispatcher: asyncio.Task | None = None
+        #: The serial lane's one in-flight dispatch (a task beside the loop): the loop joins it
+        #: before the next serial frame; teardown awaits (disconnect) or cancels (shutdown) it.
+        self.serial_task: asyncio.Task | None = None
         self.active_serial_req: tuple[Any, Any] | None = None
         self.active_control_req: tuple[Any, Any] | None = None
         self.concurrent_reads: set[asyncio.Task] = set()
@@ -769,10 +773,30 @@ class _WSDispatchLanes:
         target = connection.serving_connection(params)
         return target is not None and sid in getattr(target.authority, "sessions", {})
 
+    async def _dispatch_serial_one(self, req: Any) -> None:
+        """One serial-lane dispatch as its own task (see ``_dispatch_loop``): tracks the lane's
+        active head for the stall watchdog and ends the reader when its reply cannot be written."""
+        req_id = req.get("id") if isinstance(req, dict) else None
+        req_method = req.get("method") if isinstance(req, dict) else None
+        self.active_serial_req = (req_id, req_method)
+        try:
+            await self.dispatch_one(req)
+        except _SendFailed:
+            # A failed response ends the reader exactly as a concurrent read's failure does;
+            # without the signal a loop parked in ``_next_request`` would never notice.
+            self._fail()
+            raise
+        finally:
+            self.active_serial_req = None
+
     async def _dispatch_loop(self) -> None:
-        """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
+        """Dispatch controls in arrival order; bounded read-only projections run alongside them.
+
+        The head request dispatches as its own task (``serial_task``) so this loop keeps serving
+        the queue while it runs: a concurrent read behind a long serial handler (a ``session.mutate``
+        compress) starts instead of waiting for it. The next serial frame joins the in-flight task
+        first, so the serial lane stays in arrival order."""
         while (req := await self._next_request()) is not self.stop:
-            req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method):
                 if self._runs_beside(req, req_method):
@@ -783,13 +807,13 @@ class _WSDispatchLanes:
                 # In order instead: a read for a profile still starting waits in that start's held
                 # lane like every frame naming it; a cold session's first read adopts in order.
                 self.read_admission.release()
+            if self.serial_task is not None and not self.serial_task.done():
+                await self.serial_task  # serial arrival order: this frame is behind it
+                if self.send_failed.done():
+                    continue  # the socket died under the joined frame: drop this one as it did
             if await self._hold_for_profile_start(req):
                 continue
-            self.active_serial_req = (req_id, req_method)
-            try:
-                await self.dispatch_one(req)
-            finally:
-                self.active_serial_req = None
+            self.serial_task = asyncio.create_task(self._dispatch_serial_one(req))
 
     async def _dispatch_control_loop(self) -> None:
         """Drain the control lane in its own arrival order, independently of the serial lane.
@@ -912,6 +936,12 @@ class _WSDispatchLanes:
         stalled = self.lane_stalled
         shutting_down = stalled or _cancelling()
         await self._end_dispatcher(stalled)
+        # The loop no longer owns the in-flight serial dispatch (it is a task): await it on a
+        # normal disconnect (the client's last frame still gets its answer), cancel it on a
+        # server shutdown or a stalled lane, bounded there so teardown never waits out a wedged
+        # handler. Runs before the authority close, which must not close under an in-flight call.
+        if self.serial_task is not None:
+            await _settle({self.serial_task}, cancel=shutting_down, bounded=stalled)
         await self._end_control(stalled)
         getattr(self, "_received_at", {}).clear()
         for read in self.concurrent_reads:
