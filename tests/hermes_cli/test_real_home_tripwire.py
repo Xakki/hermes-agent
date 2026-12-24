@@ -174,6 +174,23 @@ def test_interpreter_ancestor_is_metadata_only(protected_home, monkeypatch, dire
         guard.check(target)
 
 
+@pytest.mark.parametrize("metadata", [True, False])
+def test_path_executable_lookup_does_not_grant_read_access(protected_home, monkeypatch, metadata):
+    from tests.home_io_guard import HomeIOGuard
+
+    entry = protected_home / "tools" / "node" / "bin"
+    monkeypatch.setenv("PATH", str(entry))
+    guard = HomeIOGuard(lambda: [protected_home])
+    target = entry / "node"
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target, destructive=True)
+    if metadata:
+        guard.check(target, metadata=True)
+    else:
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            guard.check(target)
+
+
 def test_path_metadata_exemption_tracks_path_changes(protected_home, monkeypatch):
     from tests.home_io_guard import HomeIOGuard
 
