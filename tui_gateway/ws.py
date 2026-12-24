@@ -97,7 +97,10 @@ _WS_LOG_PAYLOAD_PREVIEW = 240
 # Frames read ahead of a busy dispatcher. RPCs still dispatch one at a time in arrival order, but on a
 # per-connection task so the read loop keeps answering gateway.ping while a handler blocks (a lock held
 # by a long compaction, a GIL-heavy turn): the client's heartbeat deadline measures the transport, not
-# handler latency (#108325). A full queue parks the reader — the old serial behaviour.
+# handler latency (#108325). The queue drains into the chain of joined serial dispatches, so the chain
+# is bounded by the same constant: a serial frame popped past that many live dispatches parks the
+# dispatcher on ``serial_room`` until one finishes, ``pending`` then fills and the reader parks on it —
+# both waits under the stalled-lane watchdog (#165300).
 _WS_DISPATCH_QUEUE_MAX = 256
 # The rule: a handler that only projects state (commits nothing, changes no runtime or session state)
 # runs beside the serial lane instead of in it. These handlers already run concurrently across
@@ -547,7 +550,12 @@ async def _settle(tasks: set[asyncio.Task], *, cancel: bool, bounded: bool) -> N
 class _WSDispatchLanes:
     """One connection's dispatch lanes and their teardown.
 
-    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order;
+    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order, the head dispatching as
+      ``serial_task`` so reads behind a long handler still start (the next serial frame joins it,
+      owner reads included — only the every-socket reads start beside an in-flight dispatch); the
+      chain of joined dispatches is capped at ``_WS_DISPATCH_QUEUE_MAX`` live tasks, a serial frame
+      popped past that parking the loop on ``serial_room`` until one finishes — ``pending`` then
+      fills and the reader parks, so a wedged lane trips the watchdog as before;
     * control lane (``_WS_CONTROL_METHODS``): ``control_pending`` drained by ``control_dispatcher``, so a
       Stop / correction never waits on the serial lane's in-flight handler;
     * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
@@ -572,6 +580,15 @@ class _WSDispatchLanes:
         self.control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
         self.dispatcher: asyncio.Task | None = None
         self.control_dispatcher: asyncio.Task | None = None
+        #: The serial lane's newest in-flight dispatch (a task beside the loop): the admission guard
+        #: reads it ("is one running"), the next serial frame joins it; teardown settles the whole
+        #: ``serial_tasks`` set, which holds every serial dispatch not finished yet.
+        self.serial_task: asyncio.Task | None = None
+        self.serial_tasks: set[asyncio.Task] = set()
+        # The chain of joined serial dispatches is the lane's real backlog (the queue drains into
+        # it), so it is bounded too: one slot per live dispatch; a serial frame popped past
+        # ``_WS_DISPATCH_QUEUE_MAX`` of them parks the loop on it until a dispatch finishes.
+        self.serial_room = asyncio.Semaphore(_WS_DISPATCH_QUEUE_MAX)
         self.active_serial_req: tuple[Any, Any] | None = None
         self.active_control_req: tuple[Any, Any] | None = None
         self.concurrent_reads: set[asyncio.Task] = set()
@@ -755,13 +772,17 @@ class _WSDispatchLanes:
     def _runs_beside(self, req: Any, method: Any) -> bool:
         """At the queue head: an owner projection runs beside the lane only for a session already live
         on this authority (or none): a cold one's first dispatch commits its compression catch-up
-        (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start."""
+        (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start. While a
+        serial dispatch is in flight only the every-socket reads may start beside it: an owner read
+        joins the serial lane behind it, since the in-flight task may be the write it must observe."""
         connection = self.authority_connection
         if connection is not None and connection.awaits_profile_start(req, self.held) is not None:
             return False
         params = self._params(req)
         if self._any_socket_read(method, params):
             return True
+        if self.serial_task is not None and not self.serial_task.done():
+            return False  # read-after-write: the in-flight dispatch may be committing state
         sid = params.get("session_id")  # an owner read: only admitted with an authority
         if not sid:
             return True
@@ -769,10 +790,69 @@ class _WSDispatchLanes:
         target = connection.serving_connection(params)
         return target is not None and sid in getattr(target.authority, "sessions", {})
 
+    async def _dispatch_serial_one(self, req: Any) -> None:
+        """One serial-lane dispatch as its own task (see ``_dispatch_loop``): tracks the lane's
+        active head for the stall watchdog and ends the reader when its reply cannot be written."""
+        req_id = req.get("id") if isinstance(req, dict) else None
+        req_method = req.get("method") if isinstance(req, dict) else None
+        self.active_serial_req = (req_id, req_method)
+        try:
+            await self.dispatch_one(req)
+        except _SendFailed:
+            # A failed response ends the reader exactly as a concurrent read's failure does;
+            # without the signal a loop parked in ``_next_request`` would never notice.
+            self._fail()
+            raise
+        finally:
+            self.active_serial_req = None
+
+    async def _dispatch_serial_joined(self, prev: asyncio.Task, req: Any) -> None:
+        """A serial frame read while another dispatch is in flight: it runs once that one ends,
+        keeping arrival order (and read-after-write) without parking the dispatcher on it — the
+        loop keeps serving the queue, so every-socket reads behind this frame still start. The
+        profile-start hold is asked only here, once the joined dispatch has ended, as the loop
+        itself did before a frame could join as a task."""
+        try:
+            await prev
+        except asyncio.CancelledError:
+            if not prev.cancelled():
+                raise  # our own cancellation (server shutdown), not the dispatch we joined
+            return  # the dispatch this frame joined was cancelled: the frame goes with it
+        except _SendFailed:
+            return  # the socket died under the joined frame: drop this one as it did
+        if self.send_failed.done():
+            return  # the socket died while the joined dispatch ran: drop this one as it did
+        if await self._hold_for_profile_start(req):
+            return  # the frame waits in that start's held lane instead
+        await self._dispatch_serial_one(req)
+
+    def _serial_task_done(self, task: asyncio.Task) -> None:
+        """One serial dispatch finished: drop it from teardown's set and free its ``serial_room``
+        slot (one release per ``_start_serial``, so a cancelled dispatch never leaks the bound)."""
+        self.serial_tasks.discard(task)
+        self.serial_room.release()
+
+    def _start_serial(self, prev: asyncio.Task | None, req: Any) -> None:
+        """Spawn one serial dispatch (joined onto *prev* when one is in flight) and track it for
+        the admission guard and teardown."""
+        coro = self._dispatch_serial_joined(prev, req) if prev is not None else self._dispatch_serial_one(req)
+        self.serial_task = asyncio.create_task(coro)
+        self.serial_tasks.add(self.serial_task)
+        self.serial_task.add_done_callback(self._serial_task_done)
+
     async def _dispatch_loop(self) -> None:
-        """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
+        """Dispatch controls in arrival order; bounded read-only projections run alongside them.
+
+        The head request dispatches as its own task (``serial_task``) so this loop keeps serving
+        the queue while it runs: a concurrent read behind a long serial handler (a ``session.mutate``
+        compress) starts instead of waiting for it. The next serial frame joins the in-flight task
+        first, so the serial lane stays in arrival order — and so does an owner read: while a
+        dispatch is in flight only the every-socket reads start beside it, an owner read joins the
+        lane behind it (read-after-write). The chain of joined dispatches is capped at
+        ``_WS_DISPATCH_QUEUE_MAX`` live tasks: past it this loop parks on ``serial_room``
+        (watchdog-bounded) until one finishes, which fills ``pending`` and parks the reader — the
+        backpressure the stalled-lane watchdog watches."""
         while (req := await self._next_request()) is not self.stop:
-            req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method):
                 if self._runs_beside(req, req_method):
@@ -783,13 +863,14 @@ class _WSDispatchLanes:
                 # In order instead: a read for a profile still starting waits in that start's held
                 # lane like every frame naming it; a cold session's first read adopts in order.
                 self.read_admission.release()
-            if await self._hold_for_profile_start(req):
-                continue
-            self.active_serial_req = (req_id, req_method)
-            try:
-                await self.dispatch_one(req)
-            finally:
-                self.active_serial_req = None
+            prev = self.serial_task if self.serial_task is not None and not self.serial_task.done() else None
+            if prev is None and await self._hold_for_profile_start(req):
+                continue  # a frame read while the lane is idle waits in that start's held lane
+            # Bounded backpressure: past ``_WS_DISPATCH_QUEUE_MAX`` live chained dispatches the
+            # loop parks here (watchdog-bounded) instead of chaining another task, so a wedged
+            # head fills ``pending`` and the reader parks into the watchdog as before.
+            await self.bounded_park(self.serial_room.acquire(), "serial_room.acquire")
+            self._start_serial(prev, req)
 
     async def _dispatch_control_loop(self) -> None:
         """Drain the control lane in its own arrival order, independently of the serial lane.
@@ -912,6 +993,12 @@ class _WSDispatchLanes:
         stalled = self.lane_stalled
         shutting_down = stalled or _cancelling()
         await self._end_dispatcher(stalled)
+        # The loop no longer owns the in-flight serial dispatches (they are tasks): await them on a
+        # normal disconnect (the client's last frames still get their answers), cancel them on a
+        # server shutdown or a stalled lane, bounded there so teardown never waits out a wedged
+        # handler. Runs before the authority close, which must not close under an in-flight call.
+        if self.serial_tasks:
+            await _settle(set(self.serial_tasks), cancel=shutting_down, bounded=stalled)
         await self._end_control(stalled)
         getattr(self, "_received_at", {}).clear()
         for read in self.concurrent_reads:
