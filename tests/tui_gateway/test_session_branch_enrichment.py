@@ -26,8 +26,14 @@ def store(tmp_path, monkeypatch):
 @pytest.fixture
 def probes(monkeypatch, tmp_path):
     paths = []
-    monkeypatch.setattr(server, "threading", SimpleNamespace(
-        Thread=lambda *, target, **kwargs: SimpleNamespace(start=target)))
+    thread = server.threading.Thread
+
+    def immediate_git_thread(*args, **kwargs):
+        if kwargs.get("name") == "git-meta":
+            return SimpleNamespace(start=kwargs["target"])
+        return thread(*args, **kwargs)
+
+    monkeypatch.setattr(server.threading, "Thread", immediate_git_thread)
     monkeypatch.setattr(server.git_probe, "branch", lambda cwd: paths.append(cwd) or "topic")
     monkeypatch.setattr(server.git_probe, "common_repo_root", lambda cwd: str(tmp_path))
     return paths
@@ -95,3 +101,15 @@ def test_list_respects_profile_and_inflight_cwd_generation(store, probes, tmp_pa
     assert _list()[0].get("git_branch") == "current"
     assert probes == [cwd]
     assert store.sessions.get("same").git_metadata_generation == generation + 1
+
+
+def test_list_does_not_reprobe_or_rewrite_non_repo_rows(store, probes, tmp_path, monkeypatch):
+    cwd = str(tmp_path / "not-git")
+    monkeypatch.setattr(server.git_probe, "branch", lambda path: probes.append(path) or "")
+    monkeypatch.setattr(server.git_probe, "common_repo_root", lambda path: "")
+    for key in ("one", "two"):
+        seed_session(store, key, "cli", cwd=cwd)
+        seed_messages(store, key, {"role": "user", "content": "hello"})
+    assert len(_list()) == len(_list()) == 2
+    assert probes == [cwd]
+    assert all(store.sessions.get(key).git_metadata_generation == 0 for key in ("one", "two"))
