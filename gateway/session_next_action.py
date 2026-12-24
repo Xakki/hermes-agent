@@ -52,7 +52,9 @@ def menu(config):
     for entry in entries[:32] if isinstance(entries, list) else ():
         if len(actions) == MAX_CUSTOM_ACTIONS + 2:
             break
-        if not isinstance(entry, dict) or entry.get('enabled', True) is not True or entry.get('handler') != 'prompt':
+        if not isinstance(entry, dict) or 'question_key' in entry:
+            continue
+        if entry.get('enabled', True) is not True or entry.get('handler') != 'prompt':
             continue
         key, label = entry.get('id'), entry.get('label')
         description, prompt = entry.get('description', ''), entry.get('prompt')
