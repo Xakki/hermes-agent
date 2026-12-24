@@ -1,5 +1,6 @@
 """The owner consumes one explicit idle-session action before its own deadline."""
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -54,6 +55,26 @@ def choose(owner, offer, name):
     conn, ref, *_ = owner
     return asyncio.run(next_action.handlers(conn)['interaction.next_action.respond'](
         ref, {'offer_id': offer['id'], 'action_id': name}))
+
+
+@pytest.mark.parametrize('scope, mixed, expected', [
+    ({}, False, ['summary']),
+    ({'question_key': 'Format?'}, False, []),
+    ({'question_key': None}, False, []),
+    ({'question_key': 'Format?'}, True, ['details']),
+])
+def test_idle_offer_excludes_question_choices(owner, tmp_path, scope, mixed, expected):
+    conn, *_ = owner
+    menu = [{'id': 'summary', 'label': 'Summary', 'handler': 'prompt', 'prompt': 'Summarize', **scope}]
+    if mixed:
+        menu.append({'id': 'details', 'label': 'Details', 'handler': 'prompt', 'prompt': 'Explain'})
+    (tmp_path / 'config.yaml').write_text(json.dumps({'interaction': {'menu': menu}}))
+    card = issue(owner)
+    assert [action['id'] for action in card['actions']] == ['continue', 'review_changes', *expected, 'close']
+    if scope:
+        with pytest.raises(AuthorityRefusal, match='invalid_params'):
+            choose(owner, card, 'summary')
+        conn.authority._submit.assert_not_awaited()
 
 
 def test_profile_menu_only_admits_the_selected_text_once(owner, monkeypatch):
