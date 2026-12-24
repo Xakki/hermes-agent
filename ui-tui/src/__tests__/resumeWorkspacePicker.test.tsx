@@ -6,7 +6,18 @@ import { expect, it, vi } from 'vitest'
 import { ActiveSessionSwitcher } from '../components/activeSessionSwitcher.js'
 import { DEFAULT_THEME } from '../theme.js'
 
-const makeSessionInfo = (overrides) => ({
+interface SessionInfo {
+  id: string
+  title: string
+  cwd: string
+  git_repo_root: string
+  git_branch: string
+  started_at: number
+  last_activity_at: number
+  message_count: number
+}
+
+const makeSessionInfo = (overrides: Partial<SessionInfo>) => ({
   id: 'current',
   title: 'Current conversation',
   cwd: overrides.cwd || '/owner/pkg',
@@ -17,7 +28,7 @@ const makeSessionInfo = (overrides) => ({
   message_count: overrides.message_count ?? 3
 })
 
-const setup = (info, columns = 110, supported = true, resumePicker = true) => {
+const setup = (info: SessionInfo, columns = 110, supported = true, resumePicker = true) => {
   const request = vi.fn(
     async (method, params) => {
       if (method === 'session.info') {
@@ -54,7 +65,7 @@ const setup = (info, columns = 110, supported = true, resumePicker = true) => {
     />
   )
   const instance = renderSync(element, { stdin, stdout, stderr: new PassThrough(), patchConsole: false } as any)
-  const frame = async (text) => {
+  const frame = async (text: string) => {
     instance.rerender(element)
     expect(output).toContain(text)
   }

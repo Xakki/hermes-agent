@@ -128,9 +128,9 @@ it('never renders a branch from the previous cwd while switching repositories', 
   const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 20 })
   const instance = renderSync(createElement(Probe, { cwd: first }), {
     patchConsole: false,
-    stderr: new PassThrough() as NodeJS.WriteStream,
-    stdin: new PassThrough() as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+    stdin: new PassThrough() as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
   try {
     await vi.waitFor(() => expect(observed.at(-1)).toBe('main'), { timeout: 3_000 })
