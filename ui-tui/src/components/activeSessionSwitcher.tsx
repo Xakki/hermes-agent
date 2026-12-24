@@ -290,7 +290,7 @@ function OrchestratorHintSegments({ segments, t }: OrchestratorHintTextProps) {
     </>
   )
 }
-    <Text color={orchestratorHintSegmentColor(t, "text")} wrap="truncate-start">
+
 function OrchestratorHintText({ segments, t }: OrchestratorHintTextProps) {
   return (
     <Text color={orchestratorHintSegmentColor(t, 'text')} wrap="truncate-end">
@@ -324,7 +324,20 @@ const resolveResumeSelector = async (gw: GatewayClient, sessionId: string | null
   return info?.cwd?.trim() ? { workspace_cwd: info.cwd } : null
 }
 
-const resumeColumnsPerLine = (width: number) => (width >= 90 ? 6 : width >= 62 ? 3 : width >= 38 ? 2 : 1)
+const resumeColumnsPerLine = (width: number): number => {
+  // Ensure Cwd metadata column is at least 80 chars when layout allows.
+  // Fewer columns at wider widths so each column gets sufficient width.
+  if (width >= 256) {
+    return 1   // 252+ chars per column
+  } else if (width >= 164) {
+    return 2    // 160+ chars per column
+  } else if (width >= 90) {
+    return 3     // 86+ chars per column (meets 80-min)
+  } else if (width >= 50) {
+    return 2     // ~48+ chars per column
+  }
+  return 1                      // full width for narrow terminals
+}
 
 function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
   const { stdout } = useStdout()
@@ -408,24 +421,23 @@ function pickerNavigation(key: { downArrow: boolean; upArrow: boolean }, index: 
 
 function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: number; color: string }) {
   const S = useT().pickers.session
-  const labels = S.resumeWorkspace
   const values = [
-    [labels.cwd, row.cwd],
-    [labels.repo, row.git_repo_root],
-    [labels.branch, row.git_branch],
-    [labels.started, relativeSessionAge(row.started_at ?? undefined)],
-    [labels.activity, relativeSessionAge(row.last_activity_at ?? undefined)],
-    row.message_count == null ? [labels.messages, null] : ['', S.row.messageCount(row.message_count)]
+    row.cwd,
+    row.git_repo_root,
+    row.git_branch,
+    relativeSessionAge(row.started_at ?? undefined),
+    relativeSessionAge(row.last_activity_at ?? undefined),
+    row.message_count == null ? null : S.row.messageCount(row.message_count)
   ]
   const columns = resumeColumnsPerLine(width)
   const columnWidth = Math.max(1, Math.floor((width - 4) / columns))
 
   return Array.from({ length: Math.ceil(values.length / columns) }, (_, line) => (
     <Box key={line} paddingLeft={3}>
-      {values.slice(line * columns, (line + 1) * columns).map(([label, value], index) => (
+      {values.slice(line * columns, (line + 1) * columns).map((value, index) => (
         <Box key={index} paddingRight={1} width={columnWidth}>
           <Text color={color} wrap="truncate-start">
-            {label ? `${label}: ` : ''}{value || '—'}
+            {value || '—'}
           </Text>
         </Box>
       ))}
@@ -1041,6 +1053,18 @@ export function ActiveSessionSwitcher({
       {!listLen && !loading && !filterUnavailable && (
         <Text color={t.color.muted}>{filterActive ? S.resumeWorkspace.noMatches : S.noOtherSessions}</Text>
       )}
+
+
+      {/* Header row — field names shown once above the list */}
+      <Box key="header" paddingLeft={3} style={{ display: 'flex', flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 1 }}>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.cwd}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.branch}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.started}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.activity}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.messages}</Text>
+        </Box>
+      </Box>
 
       {visibleRows.map(i => {
         const selected = sel === i
