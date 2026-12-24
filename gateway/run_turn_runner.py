@@ -1375,23 +1375,28 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             lease = detached[0]
         ref = SessionRef(authority.profile_id, session_id)
 
-        def validate():
-            if ticket is not None:
+        def validate(action=None):
+            if ticket is None:
+                return _pending_detached_review(authority, ref, live, lease, marker.request_id)
+            if (ticket.authority is not authority or ticket.live is not live or ticket.ref != ref
+                    or ticket.lease is not lease or ticket.generation != generation):
+                raise AuthorityRefusal('admission_conflict')
+
+            def checked(target):
                 adopted = authority.adopted.get(session_id)
-                if (ticket.authority is not authority or ticket.live is not live or ticket.ref != ref
-                        or ticket.lease is not lease or ticket.generation != generation
-                        or adopted is None or adopted[0] != generation or adopted[1] is not agent
-                        or authority.physical_target(ref) != ctx.session_id):
+                if (adopted is None or adopted[0] != generation or adopted[1] is not agent
+                        or target != ctx.session_id):
                     raise AuthorityRefusal('admission_conflict')
-                ticket.validate()
-            _pending_detached_review(authority, ref, live, lease, marker.request_id)
+                if action is not None:
+                    return action()
+
+            return ticket.validate(apply=checked)
 
         def dispatch(args):
             from approval.gate import observe_local_review_candidate
             from tools.context import host_feature_refusal
 
-            with live.event_stream.lock:
-                validate()
+            def decide():
                 if agent._interrupt_requested or host_feature_refusal('delegation', 'delegate_task'):
                     return None
                 if args == {'action': 'list'}:
@@ -1402,6 +1407,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     return observe_local_review_candidate(lease, marker.request_id, generation=generation,
                                                           choice='deny', child_session_id=args['child_session_id'])
                 return None
+
+            return validate(decide)
 
         with _bind_detached_approval_input(agent, marker, validate, dispatch if ticket is not None else None):
             return agent.run_conversation(None, conversation_history=history, task_id=ctx.session_id)

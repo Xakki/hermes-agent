@@ -61,18 +61,34 @@ class DetachedReviewTurn:
     admission_id: str
     generation: int
 
-    def validate(self):
-        with self.live.event_stream.lock:
+    def validate(self, *, apply=None):
+        from gateway.session_events import Overtaken
+
+        if type(self.generation) is not int:
+            raise AuthorityRefusal('admission_conflict')
+
+        def read():
+            self.authority.check_approval_generation(self.ref.session_id, self.generation)
+            if apply is not None:
+                return self.authority.physical_target(self.ref)
+
+        def checked(target):
             _pending_detached_review(self.authority, self.ref, self.live, self.lease, self.request_id)
             claim = self.live.event_stream.execution
-            if (type(self.generation) is not int or claim.get('admission_id') != self.admission_id
+            if (claim.get('admission_id') != self.admission_id
                     or claim.get('authority_epoch') != self.authority.epoch
                     or claim.get('execution_generation') != self.generation
                     or self.live.controls.review_admissions.get(self.request_id) != self.admission_id
                     or self.authority.executing.get(self.ref.session_id) != self.generation
                     or self.ref.session_id in self.authority.pending_stops):
                 raise AuthorityRefusal('admission_conflict')
-            self.authority.check_approval_generation(self.ref.session_id, self.generation)
+            if apply is not None:
+                return apply(target)
+
+        try:
+            return self.live.event_stream.read_then_lock(read, checked)
+        except Overtaken:
+            raise AuthorityRefusal('storage_unavailable') from None
 
 
 detached_review_turn: ContextVar[DetachedReviewTurn | None] = ContextVar('detached_review_turn', default=None)
@@ -118,24 +134,39 @@ def _pending_detached_review(authority, ref, live, lease, request_id):
 
 async def admit_detached_approval_review(authority, ref, live, lease, request_id):
     """Admit an opaque producer row, never viewer input or restart-replayable authority."""
+    import asyncio
+    from approval import gate
     from gateway.session_authority import admission_row
     from gateway.session_runtime_workers import tracked_write
 
     store = authority_persistence(authority)
     created = False
 
+    def check_owner():
+        with live.event_stream.lock:
+            _pending_detached_review(authority, ref, live, lease, request_id)
+
     def admit():
         nonlocal created
         authority._require_admission_open()
-        with live.event_stream.lock:
-            _pending_detached_review(authority, ref, live, lease, request_id)
-            row, created = store.admissions.admit(
-                epoch=authority.epoch, principal_id='detached-approval-review:' + ref.session_id,
-                session_id=ref.session_id, request_id='detached-approval-review:' + request_id,
-                payload={'detached_approval_review_v1': {'request_id': request_id}}, gate=authority.gate_refusal(),
-            )
+        check_owner()  # Exact replays skip the store's gate.
+        epoch = authority.epoch
+        row, created = store.admissions.admit(
+            epoch=epoch, principal_id='detached-approval-review:' + ref.session_id,
+            session_id=ref.session_id, request_id='detached-approval-review:' + request_id,
+            payload={'detached_approval_review_v1': {'request_id': request_id}},
+            gate=lambda: authority.gate_refusal(check_owner),
+        )
+        try:
+            # Settlement takes the stream lock; lease revocation takes the approval lock.
+            with live.event_stream.lock, gate._lock:
+                _pending_detached_review(authority, ref, live, lease, request_id)
+                if created:
+                    live.controls.review_admissions[request_id] = row.admission_id
+        except AuthorityRefusal:
             if created:
-                live.controls.review_admissions[request_id] = row.admission_id
+                store.admissions.cancel(epoch=epoch, admission_id=row.admission_id)
+            raise
         return admission_row(row)
 
     def publish(row):
@@ -145,7 +176,16 @@ async def admit_detached_approval_review(authority, ref, live, lease, request_id
         if created and authority.sessions.get(ref.session_id) is live:
             authority._schedule_admitted(ref, receipt)
 
-    return await tracked_write(authority, admit, ordered=True, then=publish, after=schedule)
+    async def write_and_bind(write):
+        try:
+            return await asyncio.to_thread(write)
+        finally:
+            live.mutation_lock.release()
+
+    # Take the session lock before joining ordered writes, as submit does. Only the
+    # shielded worker may release it: cancellation must not expose an unbound row to a drain.
+    await live.mutation_lock.acquire()
+    return await tracked_write(authority, admit, ordered=True, then=publish, after=schedule, runner=write_and_bind)
 
 
 def producer_identity(runner, event):
