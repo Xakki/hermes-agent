@@ -11,15 +11,20 @@ from hermes_cli.codex_models import (
 )
 
 
-@pytest.mark.parametrize("model", ["openai/gpt-6.2-sol", "openai/gpt-6.2-astra"])
-@pytest.mark.parametrize("filename", ["config.toml", "models_cache.json"])
-def test_prefixed_codex_hint_does_not_set_offline_default(monkeypatch, tmp_path, model, filename):
+@pytest.mark.parametrize("token", [None, "stale-token"])
+def test_codex_free_fallback_ignores_local_catalog(monkeypatch, tmp_path, token):
+    from hermes_cli.models_catalog_static import CuratedFallbackModels, _PROVIDER_MODELS
+
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    content = f'model = "{model}"\n' if filename == "config.toml" else json.dumps({"models": [{"slug": model}]})
-    (tmp_path / filename).write_text(content, encoding="utf-8")
-    models = get_codex_model_ids()
-    assert models[0] == "gpt-6-sol"
-    assert model not in models
+    (tmp_path / "config.toml").write_text('model = "gpt-6-sol"\n', encoding="utf-8")
+    (tmp_path / "models_cache.json").write_text(
+        json.dumps({"models": [{"slug": "gpt-5.6-terra"}]}), encoding="utf-8"
+    )
+    monkeypatch.setattr("hermes_cli.codex_models._fetch_models_from_api", lambda *a, **kw: [])
+    models = get_codex_model_ids(access_token=token)
+    assert isinstance(models, CuratedFallbackModels)
+    assert models == _PROVIDER_MODELS["openai-codex"]
+    assert all(model.removesuffix("-900k").endswith("-luna") for model in models)
 
 
 @pytest.mark.parametrize("model", ["gpt-6.2-sol", "openai/gpt-6.2-astra"])
@@ -49,15 +54,11 @@ def _pro_slugs(model_ids):
     return [m for m in model_ids if m.removesuffix("-900k").endswith("-pro")]
 
 
-def test_codex_61_fallback_does_not_expand_luna_catalog(monkeypatch, tmp_path):
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+def test_live_codex_catalog_is_not_expanded_with_offline_variants(monkeypatch):
     monkeypatch.setattr(
-        "hermes_cli.codex_models._fetch_models_from_api", lambda access_token, **_kw: ["gpt-6-luna"]
+        "hermes_cli.codex_models._fetch_models_from_api", lambda access_token, **_kw: ["gpt-6-sol"]
     )
-    assert get_codex_model_ids(access_token="test") == ["gpt-6-luna", "gpt-6-luna-900k"]
-    offline = get_codex_model_ids()
-    assert offline[0] == "gpt-6-sol"
-    assert {"gpt-6.1-sol", "gpt-6.1-terra"} <= set(offline)
+    assert get_codex_model_ids(access_token="test") == ["gpt-6-sol"]
 
 
 def test_codex_catalog_never_offers_chatgpt_rejected_pro_slugs(monkeypatch, tmp_path):
@@ -88,7 +89,7 @@ def test_picker_synthesizes_900k_variants_for_verified_slugs():
     272K default."""
     model_ids = get_codex_model_ids()  # offline curated path
 
-    for base in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
+    for base in DEFAULT_CODEX_MODELS:
         assert base in model_ids
         assert f"{base}-900k" in model_ids
         assert model_ids.index(f"{base}-900k") == model_ids.index(base) + 1
@@ -116,7 +117,7 @@ def test_retired_chatgpt_codex_slugs_are_never_offered(monkeypatch, tmp_path):
     offline = get_codex_model_ids()
     for picker in (offline, _PROVIDER_MODELS["openai-codex"]):
         assert retired.isdisjoint(m.removesuffix("-900k") for m in picker)
-    assert offline[0] == "gpt-5.6-terra"
+    assert "gpt-5.6-terra" not in offline
 
     live = _finalize_codex_models(["gpt-5.4"])  # an account catalog still listing a retired slug
     assert live[0] == "gpt-5.4"

@@ -20,17 +20,12 @@ def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, m
     monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: {})
     monkeypatch.setattr("agent.process_bootstrap.OpenAI", lambda **k: SimpleNamespace())
     monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
-    monkeypatch.setattr("hermes_cli.codex_models._read_default_model", lambda *a: None)
-    monkeypatch.setattr("hermes_cli.codex_models._read_cache_models", lambda *a: [])
     monkeypatch.setattr(models, "fetch_api_models", lambda *a, **k: [model, "text-embedding-3-large"])
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
 
     assert models.provider_model_ids("openai-api", force_refresh=True) == [model]
     # Offline hints and stale catalogs aren't proof that the account offers GPT-6.2.
-    assert model not in get_codex_model_ids()
-    monkeypatch.setattr("hermes_cli.codex_models._read_cache_models", lambda *a: [model, "gpt-6-sol"])
-    monkeypatch.setattr("hermes_cli.codex_models._read_default_model", lambda *a: model)
     assert model not in get_codex_model_ids()
     monkeypatch.setattr("hermes_cli.codex_models._fetch_models_from_api", lambda *a, **k: [model])
     assert model in get_codex_model_ids(access_token="test-token")
