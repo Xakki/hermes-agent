@@ -158,6 +158,22 @@ def test_close_keeps_a_reused_descriptors_new_owner(tmp_path, monkeypatch):
             original_close(fd)
 
 
+@pytest.mark.parametrize("directory", ["tools", "data"])
+def test_interpreter_ancestor_is_metadata_only(protected_home, monkeypatch, directory):
+    from tests import home_io_guard
+
+    prefix = protected_home / "tools" / "python"
+    monkeypatch.setattr(home_io_guard, "_INTERPRETER_PREFIX_STRS", (os.path.normcase(str(prefix)),))
+    monkeypatch.setenv("PATH", "")
+    guard = home_io_guard.HomeIOGuard(lambda: [protected_home])
+    guard.check(prefix.parent, metadata=True)
+    target = protected_home / directory
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target)
+
+
 def test_path_metadata_exemption_tracks_path_changes(protected_home, monkeypatch):
     from tests.home_io_guard import HomeIOGuard
 
