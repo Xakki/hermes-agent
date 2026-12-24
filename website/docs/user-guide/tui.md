@@ -293,7 +293,9 @@ existing configs keep working unchanged.
 
 After a successful conversation turn, the TUI can show a next-action card when the session is idle. Use the arrow keys and Enter to choose explicitly, or Esc to close it. **Continue** sends a regular prompt to resume the current task; **Show changes** runs the existing read-only `/diff`. The card expires after 10 minutes without taking any action. Hiding the countdown does not change that deadline.
 
-Add text actions to the owning profile's `config.yaml`:
+The next-action card is separate from native `clarify` questions. Becoming idle does not open a question. The card skips every `interaction.menu` entry with a `question_key`, even if the key is empty. If all entries are question-specific, the card still offers **Continue**, **Show changes**, and **Close**.
+
+To add a text action to the card, omit `question_key` in the owning profile's `config.yaml`:
 
 ```yaml
 interaction:
