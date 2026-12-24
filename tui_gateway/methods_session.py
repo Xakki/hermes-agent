@@ -2,6 +2,7 @@
 
 Bodies are rebound onto server.py's globals at install time (method_ctx.py), so they use server
 helpers (``_sessions``, ``_ok``, ``_err``, ...) bare; module-level helpers are published onto
+from .methods_profiles import _display_count_field
 server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
@@ -132,7 +133,7 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
             "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
             "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
             "source": row.get("source") or "",
-            "cwd": row.get("cwd") or None, "git_repo_root": row.get("git_repo_root") or None,
+            "cwd": row.get("cwd") or None, "git_repo_root": tip_row.get("git_repo_root") or None,
             "git_branch": tip_row.get("git_branch") or None, "last_activity_at": tip_row.get("last_activity_at"),
             # Like REST, project the durable root for desktop pinning and lineage dedup (#66663).
             "_lineage_root_id": row.get("_lineage_root_id"),

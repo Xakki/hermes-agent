@@ -421,24 +421,23 @@ function pickerNavigation(key: { downArrow: boolean; upArrow: boolean }, index: 
 
 function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: number; color: string }) {
   const S = useT().pickers.session
-  const labels = S.resumeWorkspace
   const values = [
-    [labels.cwd, row.cwd],
-    ["", row.git_repo_root],
-    [labels.branch, row.git_branch],
-    [labels.started, relativeSessionAge(row.started_at ?? undefined)],
-    [labels.activity, relativeSessionAge(row.last_activity_at ?? undefined)],
-    row.message_count == null ? [labels.messages, null] : ['', S.row.messageCount(row.message_count)]
+    row.cwd,
+    row.git_repo_root,
+    row.git_branch,
+    relativeSessionAge(row.started_at ?? undefined),
+    relativeSessionAge(row.last_activity_at ?? undefined),
+    row.message_count == null ? null : S.row.messageCount(row.message_count)
   ]
   const columns = resumeColumnsPerLine(width)
   const columnWidth = Math.max(1, Math.floor((width - 4) / columns))
 
   return Array.from({ length: Math.ceil(values.length / columns) }, (_, line) => (
     <Box key={line} paddingLeft={3}>
-      {values.slice(line * columns, (line + 1) * columns).map(([label, value], index) => (
+      {values.slice(line * columns, (line + 1) * columns).map((value, index) => (
         <Box key={index} paddingRight={1} width={columnWidth}>
           <Text color={color} wrap="truncate-start">
-            {label ? `${label}: ` : ''}{value || '—'}
+            {value || '—'}
           </Text>
         </Box>
       ))}
@@ -1054,6 +1053,18 @@ export function ActiveSessionSwitcher({
       {!listLen && !loading && !filterUnavailable && (
         <Text color={t.color.muted}>{filterActive ? S.resumeWorkspace.noMatches : S.noOtherSessions}</Text>
       )}
+
+
+      {/* Header row — field names shown once above the list */}
+      <Box key="header" paddingLeft={3} style={{ display: 'flex', flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 1 }}>
+          <Text color={t.color.label} wrap="truncate-start" style={{ fontWeight: 'bold' }}>{S.resumeWorkspace.cwd}</Text>
+          <Text color={t.color.label} wrap="truncate-start" style={{ fontWeight: 'bold' }}>{S.resumeWorkspace.branch}</Text>
+          <Text color={t.color.label} wrap="truncate-start" style={{ fontWeight: 'bold' }}>{S.resumeWorkspace.started}</Text>
+          <Text color={t.color.label} wrap="truncate-start" style={{ fontWeight: 'bold' }}>{S.resumeWorkspace.activity}</Text>
+          <Text color={t.color.label} wrap="truncate-start" style={{ fontWeight: 'bold' }}>{S.resumeWorkspace.messages}</Text>
+        </Box>
+      </Box>
 
       {visibleRows.map(i => {
         const selected = sel === i
