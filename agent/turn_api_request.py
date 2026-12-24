@@ -94,7 +94,7 @@ def _fire_pre_api_request_hook(
                 platform=agent.platform or "",
                 model=agent.model,
                 provider=agent.provider,
-                base_url=agent.base_url,
+                base_url=agent._redact_hook_value(agent.base_url or ""),
                 api_mode=agent.api_mode,
                 credential_id=(credential_identity or {}).get("credential_id"),
                 api_call_count=api_call_count,
