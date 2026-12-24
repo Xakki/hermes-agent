@@ -201,6 +201,8 @@ it('does not change the shared switcher outside /resume', async () => {
   const picker = setup({ resumePicker: false })
   try {
     await picker.frame('Other conversation')
+    expect(picker.output()).toMatch(/current\s+✓ idle\s+model\?\s+Current conversation/)
+    expect(picker.output()).not.toMatch(/Cwd|Branch|Started|Activity|Msgs/)
     expect(picker.output()).not.toContain('/owner/pkg')
     expect(picker.output()).not.toContain('Ctrl+T')
     expect(picker.request).toHaveBeenCalledWith('session.list', { limit: 200, scope: 'stored' })
@@ -249,11 +251,12 @@ it('replaces loading with the counts and contents of both feeds', async () => {
   }
 })
 
-it('shows the working directory on a wide terminal', async () => {
-  const picker = setup({ cwd: '/this/is/a/very/long/cwd/path/that/shows/width', columns: 260 })
+it('shows all 80 working directory characters at 260 columns', async () => {
+  const cwd = '/workspace/'.padEnd(80, 'x')
+  const picker = setup({ cwd, columns: 260 })
   try {
     await picker.frame('Other conversation')
-    expect(picker.output()).toContain('cwd/path/that/shows/width')
+    expect(picker.output()).toContain(cwd)
   } finally {
     picker.unmount()
   }
@@ -264,6 +267,33 @@ it('shows the working directory at medium width', async () => {
   try {
     await picker.frame('Other conversation')
     expect(picker.output()).toContain('/gateway/pkg')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it.each([48, 110, 260])('aligns the single resume header with its metadata at %i columns', async columns => {
+  const picker = setup({ columns })
+  try {
+    await picker.frame('Other conversation')
+    const lines = picker.output().split('\n')
+    const header = lines.findIndex(line => line.includes('Cwd'))
+    const values = lines.findIndex(line => line.includes('/owner/pkg'))
+    expect(header).toBeGreaterThanOrEqual(0)
+    expect(values).toBeGreaterThan(header)
+    for (const [label, value] of [
+      ['Cwd', '/owner/pkg'],
+      ['Branch', 'topic'],
+      ['Started', 'yesterday'],
+      ['Activity', 'today'],
+      ['Msgs', '3 msgs']
+    ] as const) {
+      expect(picker.output().split(label)).toHaveLength(2)
+      const line = lines.findIndex(text => text.includes(label))
+      const column = lines[line]!.indexOf(label)
+      expect(lines[values + line - header]?.indexOf(value), label).toBe(column)
+    }
+    expect(picker.output()).not.toContain('Git root')
   } finally {
     picker.unmount()
   }
