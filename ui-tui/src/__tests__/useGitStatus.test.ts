@@ -131,9 +131,9 @@ it('never renders a branch from the previous cwd while switching repositories', 
 
   const instance = renderSync(createElement(Probe, { cwd: first }), {
     patchConsole: false,
-    stderr: new PassThrough() as NodeJS.WriteStream,
-    stdin: new PassThrough() as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: new PassThrough() as unknown as NodeJS.WriteStream,
+    stdin: new PassThrough() as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
 
   try {

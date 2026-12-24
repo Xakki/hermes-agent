@@ -44,11 +44,9 @@ def current_git_branch(cwd: Optional[str] = None) -> str:
     Detached HEAD has no branch. The directory walk is cached for ~5s.
     """
     try:
-        base = Path(cwd or os.getcwd())
+        base = Path(cwd or os.getcwd()).absolute()
     except OSError:
         return ""
-    if not base.is_absolute():
-        base = base.absolute()
     key = str(base)
     now = time.monotonic()
     hit = _cache.get(key)
