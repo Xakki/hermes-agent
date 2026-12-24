@@ -324,32 +324,39 @@ const resolveResumeSelector = async (gw: GatewayClient, sessionId: string | null
   return info?.cwd?.trim() ? { workspace_cwd: info.cwd } : null
 }
 
-const resumeColumnsPerLine = (width: number): number => {
-  // Ensure Cwd metadata column is at least 80 chars when layout allows.
-  // Fewer columns at wider widths so each column gets sufficient width.
-  if (width >= 256) {
-    return 1   // 252+ chars per column
-  } else if (width >= 164) {
-    return 2    // 160+ chars per column
-  } else if (width >= 90) {
-    return 3     // 86+ chars per column (meets 80-min)
-  } else if (width >= 50) {
-    return 2     // ~48+ chars per column
+const RESUME_INDENT = 3
+
+function resumeColumnWidths(width: number) {
+  const available = Math.max(1, width - RESUME_INDENT)
+  if (available < 24) {
+    return [available]
   }
-  return 1                      // full width for narrow terminals
+  if (available < 60) {
+    return [Math.ceil(available / 2), Math.floor(available / 2)]
+  }
+
+  // Give Cwd half of the flexible space. Dates and counts share a second line on smaller screens.
+  const compact = 14
+  const singleLine = available >= 150
+  const flexible = singleLine ? available - 3 * compact : available
+  const side = Math.floor(flexible / 4)
+  const paths = [flexible - 2 * side, side, side]
+
+  return singleLine ? [...paths, compact, compact, compact] : paths
 }
 
 function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
   const { stdout } = useStdout()
   const columns = stdout?.columns ?? 80
-  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns + 4)) // Owner: +10 visible width for CWD display (was columns - 6)
-  const terminalWidth = columns - 2
-  const width = clampOverlayWidth(preferredWidth, resumePicker ? Math.min(maxWidth ?? terminalWidth, terminalWidth) : maxWidth)
-  const linesPerRow = 1 + 6 / resumeColumnsPerLine(width)
+  const width = resumePicker
+    ? Math.max(1, Math.trunc(maxWidth ?? columns - 2))
+    : clampOverlayWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns + 4)), maxWidth)
+  const metadataLines = 6 / resumeColumnWidths(width).length
+  const listLines = (stdout?.rows ?? 30) - 11 - metadataLines
 
   return {
     promptColumns: Math.max(resumePicker ? 1 : 20, width - 11),
-    visible: resumePicker ? Math.max(1, Math.min(VISIBLE, Math.floor(((stdout?.rows ?? 30) - 11) / linesPerRow))) : VISIBLE,
+    visible: resumePicker ? Math.max(1, Math.min(VISIBLE, Math.floor(listLines / (1 + metadataLines)))) : VISIBLE,
     width
   }
 }
@@ -419,25 +426,28 @@ function pickerNavigation(key: { downArrow: boolean; upArrow: boolean }, index: 
   return key.downArrow && index < total - 1 ? (prev: number) => Math.min(total - 1, prev + 1) : null
 }
 
-function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: number; color: string }) {
+function ResumeRowMetadata({ row, width, color }: { row?: ResumeMetadata; width: number; color: string }) {
   const S = useT().pickers.session
-  const values = [
-    row.cwd,
-    row.git_repo_root,
-    row.git_branch,
-    relativeSessionAge(row.started_at ?? undefined),
-    relativeSessionAge(row.last_activity_at ?? undefined),
-    row.message_count == null ? null : S.row.messageCount(row.message_count)
-  ]
-  const columns = resumeColumnsPerLine(width)
-  const columnWidth = Math.max(1, Math.floor((width - 4) / columns))
+  const labels = S.resumeWorkspace
+  const values = row
+    ? [
+        row.cwd,
+        row.git_repo_root,
+        row.git_branch,
+        relativeSessionAge(row.started_at ?? undefined),
+        relativeSessionAge(row.last_activity_at ?? undefined),
+        row.message_count == null ? null : S.row.messageCount(row.message_count)
+      ]
+    : [labels.cwd, '', labels.branch, labels.started, labels.activity, labels.messages]
+  const widths = resumeColumnWidths(width)
+  const columns = widths.length
 
   return Array.from({ length: Math.ceil(values.length / columns) }, (_, line) => (
-    <Box key={line} paddingLeft={3}>
+    <Box key={line} paddingLeft={RESUME_INDENT}>
       {values.slice(line * columns, (line + 1) * columns).map((value, index) => (
-        <Box key={index} paddingRight={1} width={columnWidth}>
-          <Text color={color} wrap="truncate-start">
-            {value || '—'}
+        <Box key={index} paddingRight={1} width={widths[index]}>
+          <Text bold={!row} color={color} wrap={row ? 'truncate-start' : 'truncate-end'}>
+            {value || (row ? '—' : '')}
           </Text>
         </Box>
       ))}
@@ -1054,17 +1064,7 @@ export function ActiveSessionSwitcher({
         <Text color={t.color.muted}>{filterActive ? S.resumeWorkspace.noMatches : S.noOtherSessions}</Text>
       )}
 
-
-      {/* Header row — field names shown once above the list */}
-      <Box key="header" paddingLeft={3} style={{ display: 'flex', flexDirection: 'column' }}>
-        <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 1 }}>
-          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.cwd}</Text>
-          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.branch}</Text>
-          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.started}</Text>
-          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.activity}</Text>
-          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.messages}</Text>
-        </Box>
-      </Box>
+      {resumePicker && visibleCount > 0 && <ResumeRowMetadata color={t.color.label} width={width} />}
 
       {visibleRows.map(i => {
         const selected = sel === i
