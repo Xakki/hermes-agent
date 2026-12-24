@@ -290,7 +290,7 @@ function OrchestratorHintSegments({ segments, t }: OrchestratorHintTextProps) {
     </>
   )
 }
-
+    <Text color={orchestratorHintSegmentColor(t, "text")} wrap="truncate-start">
 function OrchestratorHintText({ segments, t }: OrchestratorHintTextProps) {
   return (
     <Text color={orchestratorHintSegmentColor(t, 'text')} wrap="truncate-end">
