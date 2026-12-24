@@ -235,6 +235,31 @@ def test_resolving_a_path_entry_under_the_home_is_command_lookup(protected_home,
         guard.check(entry.parent, metadata=False)
 
 
+def test_only_checkout_payload_manifest_can_be_read(tmp_path, monkeypatch):
+    from pm.environments import payload_root
+    from tests import conftest, home_io_guard
+
+    home = tmp_path.resolve() / "protected"
+    checkout = home / "hermes-agent"
+    checkout.mkdir(parents=True)
+    manifest = home / "manifest.json"
+    manifest.write_text('{"repo":"hermes-agent"}', encoding="utf-8")
+    other = tmp_path / "another-home"
+    monkeypatch.setattr(home_io_guard, "_PAYLOAD_MANIFEST", os.path.normcase(str(manifest)))
+    prefixes = (*home_io_guard._INTERPRETER_PREFIX_STRS, os.path.normcase(str(checkout)))
+    monkeypatch.setattr(home_io_guard, "_INTERPRETER_PREFIX_STRS", prefixes)
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home, other])
+    guard = home_io_guard.HomeIOGuard(lambda: [home, other])
+    assert payload_root(checkout) == home
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest, file_read=True, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest)
+    for path in (other / "manifest.json", home / "data" / "manifest.json", home / "config.yaml"):
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            path.read_text(encoding="utf-8")
+
+
 def test_checkout_inside_a_guarded_root_is_not_hermes_state():
     """The default install checks the repo out INSIDE the home (install.sh:
     INSTALL_DIR=$HERMES_HOME/hermes-agent): the checkout, its .venv and test
