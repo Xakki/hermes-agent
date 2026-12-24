@@ -1216,7 +1216,7 @@ def _pool_entries(auth_store: dict[str, Any], provider_id: str) -> Optional[list
     return entries if isinstance(entries, list) else None
 
 
-def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple[str, str]:
+def _pool_codex_credential(exclude_access_tokens: Collection[str] = (), *, catalog: bool = False) -> tuple[str, str]:
     """``(access_token, row base_url)`` of the first pool entry with a non-empty access_token that is
     not dead or in an active exhaustion cooldown window, so the caller routes the token to the host
     that row belongs to; ``("", "")`` when none is usable.
@@ -1232,6 +1232,9 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
     try:
         entries = list(_codex_pool_dicts(read_credential_pool("openai-codex")))
         sole = sum(1 for e in entries if e.get("last_status") != "dead") <= 1
+        if catalog:
+            from hermes_cli.auth import _codex_access_token_is_expiring
+            entries = sorted(entries, key=lambda row: int(row.get("priority") or 0))
         for entry in entries:
             token = entry.get("access_token")
             if (
@@ -1240,6 +1243,8 @@ def _pool_codex_credential(exclude_access_tokens: Collection[str] = ()) -> tuple
                 and not _pool_entry_in_cooldown(entry, now, sole_credential=sole)
             ):
                 if token.strip() in exclude_access_tokens:
+                    continue
+                if catalog and _codex_access_token_is_expiring(token.strip(), 0):
                     continue
                 return token.strip(), _stripped(entry.get("base_url"))
     except Exception:
@@ -1274,6 +1279,10 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     host (#121486). Never refreshes or writes.
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
+    # The last standalone login need not be the first account in the user's pool.
+    token, base = _pool_codex_credential(catalog=True)
+    if token:
+        return token, _codex_pool_route_base_url(base)
     from hermes_cli.auth import _nonempty_str, read_credential_pool
 
     primary: tuple[str, str] = ("", "")

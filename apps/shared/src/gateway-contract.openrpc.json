@@ -5979,6 +5979,18 @@
             "title": "Request Id",
             "type": "string"
           },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
+          },
           "command": {
             "default": "",
             "title": "Command",
@@ -10421,6 +10433,18 @@
             "default": null,
             "title": "Workspace"
           },
+          "workspace_cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Cwd"
+          },
           "picker": {
             "default": false,
             "title": "Picker",
@@ -10730,6 +10754,19 @@
             "title": "Execution Generation",
             "type": "integer"
           },
+          "detached": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detached"
+          },
           "choices": {
             "items": {
               "type": "string"
@@ -10809,6 +10846,18 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
           },
           "created_at": {
             "anyOf": [
@@ -11841,6 +11890,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "terminal_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Backend"
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -12192,6 +12253,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "git_repo_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Git Repo Root"
+          },
           "git_branch": {
             "anyOf": [
               {
@@ -12203,6 +12276,18 @@
             ],
             "default": null,
             "title": "Git Branch"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Activity At"
           },
           "workspace": {
             "anyOf": [
@@ -12808,6 +12893,18 @@
             ],
             "default": null,
             "title": "Terminal Backend"
+          },
+          "git_repo_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Git Repo Root"
           },
           "edit_approval_policy": {
             "anyOf": [
@@ -13533,6 +13630,34 @@
         "title": "ChangeSignalPayload",
         "type": "object"
       },
+      "ClarifyDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "manual",
+              "timeout"
+            ],
+            "title": "Origin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "label",
+          "origin"
+        ],
+        "title": "ClarifyDecision",
+        "type": "object"
+      },
       "ClarifyLockParams": {
         "additionalProperties": false,
         "properties": {
@@ -13547,6 +13672,18 @@
           "answer": {
             "default": "",
             "title": "Answer"
+          },
+          "option_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Option Id"
           },
           "profile": {
             "anyOf": [
@@ -13635,6 +13772,21 @@
             "default": false,
             "title": "Multi Select",
             "type": "boolean"
+          },
+          "option_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Option Ids"
           }
         },
         "required": [
@@ -13680,6 +13832,33 @@
             ],
             "default": null,
             "title": "Answers"
+          },
+          "deadline_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline Ms"
+          },
+          "timeout_choices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ClarifyTimeoutChoice"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout Choices"
           },
           "owner": {
             "anyOf": [
@@ -13775,6 +13954,25 @@
           }
         },
         "title": "ClarifyResult",
+        "type": "object"
+      },
+      "ClarifyTimeoutChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "option_id",
+          "label"
+        ],
+        "title": "ClarifyTimeoutChoice",
         "type": "object"
       },
       "CliExecParams": {
@@ -28838,6 +29036,119 @@
         "title": "ModelSaveKeyResult",
         "type": "object"
       },
+      "NextActionClosedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NextActionClosedPayload",
+        "type": "object"
+      },
+      "NextActionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description"
+        ],
+        "title": "NextActionItem",
+        "type": "object"
+      },
+      "NextActionOfferPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "deadline_ms": {
+            "title": "Deadline Ms",
+            "type": "integer"
+          },
+          "show_countdown": {
+            "title": "Show Countdown",
+            "type": "boolean"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/NextActionItem"
+            },
+            "title": "Actions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "deadline_ms",
+          "show_countdown",
+          "actions"
+        ],
+        "title": "NextActionOfferPayload",
+        "type": "object"
+      },
+      "NextActionRespondParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "offer_id": {
+            "title": "Offer Id",
+            "type": "string"
+          },
+          "action_id": {
+            "title": "Action Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "offer_id",
+          "action_id"
+        ],
+        "title": "NextActionRespondParams",
+        "type": "object"
+      },
+      "NextActionRespondResult": {
+        "additionalProperties": false,
+        "properties": {
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output"
+          }
+        },
+        "title": "NextActionRespondResult",
+        "type": "object"
+      },
       "NoticePayload": {
         "additionalProperties": false,
         "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
@@ -39599,6 +39910,21 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "clarify_decisions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ClarifyDecision"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Clarify Decisions"
           }
         },
         "required": [
@@ -39607,6 +39933,30 @@
           "reason"
         ],
         "title": "RequestCancelPayload",
+        "type": "object"
+      },
+      "RequestDeadlinePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "deadline_ms": {
+            "title": "Deadline Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "method",
+          "deadline_ms"
+        ],
+        "title": "RequestDeadlinePayload",
         "type": "object"
       },
       "ResumePhaseStatus": {
@@ -44311,6 +44661,54 @@
             "default": 0,
             "title": "Message Count",
             "type": "integer"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          },
+          "git_repo_root": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Git Repo Root"
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Git Branch"
+          },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Activity At"
           },
           "live_message_count": {
             "anyOf": [
@@ -56792,6 +57190,24 @@
       }
     },
     {
+      "name": "interaction.next_action.respond",
+      "summary": "Consume one explicit, unexpired next-action offer in the owned idle session.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NextActionRespondParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NextActionRespondResult"
+        }
+      }
+    },
+    {
       "name": "kanban.run",
       "summary": "Native-owner only: admit the dispatcher's current claim on a kanban task.",
       "params": [
@@ -58052,6 +58468,30 @@
       ]
     },
     {
+      "name": "interaction.next_action",
+      "summary": "Explicit next actions for an idle session.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/NextActionOfferPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "interaction.next_action_closed",
+      "summary": "The owner consumed the next-action offer.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/NextActionClosedPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "message.complete",
       "summary": "The turn ended: final text, usage and outcome.",
       "params": [
@@ -58431,6 +58871,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/RequestCancelPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "request.deadline",
+      "summary": "Display deadline for an open native server request.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/RequestDeadlinePayload"
           }
         }
       ]

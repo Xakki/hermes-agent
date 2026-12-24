@@ -95,6 +95,8 @@ class LiveSession:
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
     # after its transaction read the FIFO would otherwise be stranded by a drain that exits idle.
     rescan: bool = False
+    next_action_candidate: tuple | None = None
+    next_action_offer: object | None = None
     # admission id -> its started claim, from the moment the settlement worker starts the terminal
     # write until the completion frame is published. The write runs outside ``event_stream.lock``
     # (a contended SQLite writer must not stall loop-side lock takers); readers holding that lock
@@ -1532,6 +1534,10 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
+            if kind == 'approval' and isinstance(prompt_id, str) and prompt_id in live.controls.detached:
+                if not live.event_stream.fanout.contains(self.events.get(actor.transport_id)):
+                    raise AuthorityRefusal('permission_denied')
+                return live.controls.respond_detached(ref.session_id, actor, generation, prompt_id, response)
 
         def answer():
             if actor not in live.subscribers.values():
@@ -1556,6 +1562,10 @@ class SessionAuthority:
             first = session_queue_hold.next_queued(pending)
             if await session_queue_hold.drain_holds_head(self, ref, live, first):
                 return 'held', first
+            from gateway.session_automation import checked_detached_review, is_detached_approval_review
+            private_review = first is not None and is_detached_approval_review(first)
+            if private_review:
+                checked_detached_review(self, ref, live, first)
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
@@ -1585,7 +1595,9 @@ class SessionAuthority:
                     current = await store.aio.admissions.get(admission_id=first['admission_id'])
                     if current is None or current.status != 'queued':
                         return False, first
-                if 'local_automation_v1' in first['payload']:
+                if private_review:
+                    checked_detached_review(self, ref, live, first)
+                elif 'local_automation_v1' in first['payload']:
                     from gateway.session_automation import check_local_automation
                     check_local_automation(self, ref, first)
                 else:
@@ -1656,6 +1668,7 @@ class SessionAuthority:
         """The claim's execution stamp, in the same tracked task as its commit: no observer (or
         retirement's join) ever sees a committed claim that no execution stamp names."""
         if row:  # None or False (the head changed under the write) claimed nothing
+            live.next_action_candidate = live.next_action_offer = None
             with live.event_stream.lock:
                 live.event_stream.execution = {
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
@@ -1678,7 +1691,6 @@ class SessionAuthority:
             self._pause(ref, 'runtime_draining')
             return True
         return False
-
     async def _refuse_head(self, ref, admission_id, reason):
         """Settle the queued head a preclaim check refused as cancelled: its waiters get *reason* (the
         ingress notice, the API's refusal) and its successors revalidate on their own merits."""
@@ -1704,7 +1716,6 @@ class SessionAuthority:
         from gateway.session_ingress_media import release_admission_media
         await asyncio.to_thread(release_admission_media, store, admission_id)
         return True
-
     async def _claim_with_retry(self, ref, live):
         """The drain's next ``(row, first)``, waiting out transient storage and a classic turn on the
         route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
@@ -1795,7 +1806,6 @@ class SessionAuthority:
             if self._drain_stopping(ref, live):
                 return None
             await asyncio.sleep(_CLAIM_RETRY_MIN_S)
-
     async def _execute_claimed(self, ref, live, row, *, resume=None):
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
@@ -1839,7 +1849,6 @@ class SessionAuthority:
             import logging
             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
             return 'The admitted turn failed.', 'failed'
-
     async def _drain(self, ref):
         live = self.sessions[ref.session_id]
         while True:
@@ -1869,15 +1878,15 @@ class SessionAuthority:
                     continue
                 from gateway.session_prompt_suggestion import retire_or_offer_at_idle
                 retire_or_offer_at_idle(self, ref, live)
+                from gateway.session_next_action import offer_idle
+                offer_idle(self, ref, live)
                 return
             if not await self._run_claimed(ref, live, row):
                 return
-
     async def _run_claimed(self, ref, live, row, *, resume=None):
         """Execute and settle one claimed admission; False when the drain must stop after it."""
         from gateway.session_settlement_recovery import run_claimed_admission
         return await run_claimed_admission(self, ref, live, row, resume=resume)
-
     @staticmethod
     async def _run_deferred_reset(route, reset):
         """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
@@ -1888,7 +1897,6 @@ class SessionAuthority:
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
-
     async def _resolve_settled_waiter(self, admission_id, response):
         """Hand the settled reply to its waiter. The adapter sending it adopted the turn's crash marker
         and releases it once the reply is ledgered (seconds with auto-TTS); a follower claimed before
@@ -1905,11 +1913,8 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
 def backfill_legacy_session_owners(store):
     """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
     The owner is the only writer while it holds the profile, so the offline REST backfill is
     refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
     and never overwrites an owner, so every start runs it. A store outside the profile tree has
@@ -1929,8 +1934,6 @@ def backfill_legacy_session_owners(store):
     if stamped:
         logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
     return stamped
-
-
 def backfill_compression_created_sources(store):
     """List conversations compressed before write-time stamping under their surface again: a chain
     root without a created_source takes its nearest stamped continuation's. Idempotent and never
@@ -1946,11 +1949,8 @@ def backfill_compression_created_sources(store):
     if stamped:
         logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
     return stamped
-
-
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
     """Call after exclusive profile ownership, before connecting adapters/API.
-
     ``register=False`` builds a served secondary's authority without making it the runner's
     launch authority (``runner.session_authority``); the per-home registry owns the lookup.
     ``persistence`` is the profile's storage interface handle; without one the authority takes the handle

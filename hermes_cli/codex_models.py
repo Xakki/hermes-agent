@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 # OpenAI re-enables any, live discovery (_fetch_models_from_api) picks them up automatically.
 DEFAULT_CODEX_MODELS: list[str] = [
     "gpt-6-sol",  # Implicit default must also work on plans without GPT-6.2.
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
     "gpt-6-luna",
     "gpt-5.6-sol",
     "gpt-5.6-terra",

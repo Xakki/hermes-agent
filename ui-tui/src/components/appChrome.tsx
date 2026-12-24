@@ -16,7 +16,7 @@ import { fmtDuration } from '../domain/messages.js'
 import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { messages, t as tr } from '../i18n/runtime.js'
-import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
+import { buildSubagentTree, formatSubagentTokenTotal, treeTotals, widthByDepth } from '../lib/subagentTree.js'
 import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.js'
 import type { Theme } from '../theme.js'
 import type { Msg } from '../types.js'
@@ -369,7 +369,11 @@ export function statusBarSegments(cols: number): StatusBarSegments {
   }
 }
 
-function SpawnHud({ t }: { t: Theme }) {
+export function statusHudFits(availableWidth: number, label: string, prefix = ' │ '): boolean {
+  return availableWidth >= stringWidth(`${prefix}${label}`)
+}
+
+function SpawnHud({ maxWidth, t }: { maxWidth?: number; t: Theme }) {
   // Tight HUD that only appears when the session is actually fanning out.
   // Colour escalates to warn/error as depth or concurrency approaches the cap.
   const delegation = useStore($delegationState)
@@ -420,12 +424,23 @@ function SpawnHud({ t }: { t: Theme }) {
     }
   }
 
+  const tokenTotal = formatSubagentTokenTotal(subagents)
+
+  if (tokenTotal) {
+    pieces.push(tokenTotal)
+  }
+
+  const label = pieces.join(' ')
   const atCap = depthRatio >= 1 || concRatio >= 1
+
+  if (maxWidth != null && !statusHudFits(maxWidth, label, atCap ? ' │ ⚠ ' : undefined)) {
+    return null
+  }
 
   return (
     <Text color={color}>
       {atCap ? ' │ ⚠ ' : ' │ '}
-      {pieces.join(' ')}
+      {label}
     </Text>
   )
 }
@@ -545,6 +560,8 @@ function pauseSegments({ busy, fits, lastTurnEndedAt, ok, segs, t, warmUntil }: 
 // `wire` is the level the route actually sends (session.info.reasoning_effort_wire):
 // a clamped Hermes step such as `ultra` reads `ultra→max`, like the CLI's
 // "ultra (sends max on this route)", never as a distinct wire level (#61634).
+// The effort always renders — including the default `medium` — so the bar
+// states the active reasoning level instead of hiding it.
 const effortLabel = (effort?: string, wire?: string) => {
   const value = String(effort ?? '')
     .trim()
@@ -554,22 +571,15 @@ const effortLabel = (effort?: string, wire?: string) => {
     .trim()
     .toLowerCase()
 
-  if (!value || value === 'medium' || value === 'normal' || value === 'default') {
+  if (!value) {
     return ''
   }
 
   return sent && sent !== value ? `${value}→${sent}` : value
 }
 
-const shortModelLabel = (model: string) =>
-  model
-    .split('/')
-    .pop()!
-    .replace(/^claude[-_]/, '')
-    .replace(/^anthropic[-_]/, '')
-    .replace(/[-_]/g, ' ')
-    .replace(/\b(\d+)\s+(\d+)\b/g, '$1.$2')
-    .trim()
+// The model KEY verbatim (config key, e.g. `gpt-6.2-sol`), provider prefix stripped.
+const shortModelLabel = (model: string) => model.split('/').pop()!.trim()
 
 const modelLabel = (model: string, effort?: string, fast?: boolean, effortWire?: string) =>
   [shortModelLabel(model), effortLabel(effort, effortWire), fast ? tr('status.fast') : ''].filter(Boolean).join(' ')
@@ -597,6 +607,33 @@ export function GoodVibesHeart({ tick, t }: { tick: number; t: Theme }) {
   }
 
   return <Text color={color}>♥</Text>
+}
+
+function statusWorkspace(cols: number, essentialWidth: number, cwdLabel: string, title: string | undefined, t: Theme) {
+  const titleLabel = title ? ` ${title} ` : ''
+  const separator = ' · '
+  const titleWidth = stringWidth(titleLabel)
+  const both = statusRuleWidths(cols, `${cwdLabel}${separator}${titleLabel}`, essentialWidth)
+  const workspaceRoom = both.rightWidth - titleWidth - stringWidth(separator)
+  const showBoth = !!cwdLabel && !!titleLabel && workspaceRoom >= Math.min(12, stringWidth(cwdLabel))
+  const { leftWidth, rightWidth, separatorWidth } = showBoth ? both : statusRuleWidths(cols, titleLabel || cwdLabel, essentialWidth)
+  const showWorkspace = !!cwdLabel && (!titleLabel || showBoth)
+  const node = rightWidth > 0 ? (
+    <>
+      <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
+      <Box flexShrink={0} width={rightWidth}>
+        {showWorkspace && (
+          <Box flexShrink={0} width={showBoth ? workspaceRoom : rightWidth}>
+            <Text color={t.color.label} wrap="truncate-start">{cwdLabel}</Text>
+          </Box>
+        )}
+        {showBoth && <Text color={t.color.muted}>{separator}</Text>}
+        {titleLabel && <Text bold color={t.color.accent} wrap="truncate-end">{titleLabel}</Text>}
+      </Box>
+    </>
+  ) : null
+
+  return { leftWidth, node }
 }
 
 export function StatusRule({
@@ -690,8 +727,7 @@ export function StatusRule({
     stringWidth(modelText) +
     (ctxLabel ? stringWidth(' │ ') + stringWidth(ctxLabel) : 0)
 
-  const rightLabel = sessionTitle && ok('title') ? ` ${sessionTitle} ` : cwdLabel
-  const { leftWidth, rightWidth, separatorWidth } = statusRuleWidths(cols, rightLabel, essentialWidth)
+  const { leftWidth, node: workspace } = statusWorkspace(cols, essentialWidth, cwdLabel, ok('title') ? sessionTitle : undefined, t)
 
   // Whole-segment progressive disclosure for the tail: a segment renders only
   // if it fits in the space left after the pinned essentials, evaluated in
@@ -931,22 +967,12 @@ export function StatusRule({
             {devCreditsText}
           </Text>
         ) : null}
-        {/* SpawnHud isn't part of the tail budget (its width is dynamic), so it
-            renders last — any overflow truncates the HUD itself rather than the
-            budgeted segments before it. It self-hides when no delegation runs. */}
-        <SpawnHud t={t} />
+        {/* SpawnHud is the lowest-priority tail segment. It receives the
+            remaining budget and self-hides when the dynamic label cannot fit. */}
+        <SpawnHud maxWidth={tailBudget} t={t} />
       </Box>
 
-      {rightWidth > 0 ? (
-        <>
-          <Text color={t.color.border}>{separatorWidth >= 3 ? ' ─ ' : ' '}</Text>
-          <Box flexShrink={0} width={rightWidth}>
-            <Text bold={!!sessionTitle} color={sessionTitle ? t.color.accent : t.color.label} wrap="truncate-end">
-              {rightLabel}
-            </Text>
-          </Box>
-        </>
-      ) : null}
+      {workspace}
     </Box>
   )
 }

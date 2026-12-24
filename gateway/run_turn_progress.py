@@ -31,6 +31,16 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+async def await_stream_task(stream_task) -> None:
+    """Give the stream consumer task 5s to flush, then cancel it."""
+    try:
+        await asyncio.wait_for(stream_task, timeout=5.0)
+    except (TimeoutError, asyncio.CancelledError):
+        stream_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await stream_task
+
+
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
     """Put a repeat counter after a closing code fence on its own line: ```` ``` (×N) ```` is not a
     valid closing fence, so Telegram/Markdown renderers would leave the block open."""

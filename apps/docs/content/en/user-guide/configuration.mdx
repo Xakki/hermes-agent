@@ -278,11 +278,14 @@ an override that permits prompting can still interrupt a background check.
 
 ```yaml
 updates:
+  branch: ""                     # Source branch on origin; empty keeps stock update target selection
   pre_update_backup: quick       # quick (state snapshot, default) | full (snapshot + HERMES_HOME zip) | off
   backup_keep: 5                 # Keep this many full pre-update backup zips
   non_interactive_local_changes: stash  # stash | discard
   auto_switch_parked_branch: true       # auto-switch a clean, fully merged parked branch back to main
 ```
+
+Set `updates.branch` in the active profile to follow a branch on `origin` for `hermes update` and `hermes update --check`. Leaving it unset or blank keeps normal update target selection (including the install's release channel). `--branch NAME` overrides the profile setting; an explicit `--channel` also takes precedence over the profile setting when `--branch` is absent. This does not write a channel preference or change parked-branch and gateway-restart behavior.
 
 `pre_update_backup` is the single pre-update safety knob: `quick` (default) snapshots critical state files (pairing data, cron jobs, config, auth; files over 1 GiB are skipped) into `state-snapshots/`; `full` additionally zips all of `HERMES_HOME` into `backups/` and can add minutes on large homes; `off` disables both. Legacy booleans are honored (`true` → `full`, `false` → `off`).
 
@@ -2716,11 +2719,11 @@ display:
     fields: ["model", "duration", "total_tokens"]   # visibility only; built-in order is preserved
 ```
 
-Supported fields: `model`, `context_detail` (used/total tokens), `context_pct` (percent + meter), `cache_hit` (prompt cache hit ratio — resets on model switch and compression), `cache_state` (`● live` while the provider's prompt cache is still warm, `○ cold` once it has expired or the next message must rewrite it after a compaction or model switch; follows the background keep-alives, hidden while the cache lifetime is unknown), `latency` (rolling mean API latency, last 10 calls), `tps` (rolling output tokens/sec, last 10 calls), `compressions`, `bg_tasks`, `bg_processes`, `bg_subagents`, `goal`, `git_branch` (⎇ current git branch of the working directory — opt-in only, never shown by default; detached HEAD shows the abbreviated commit), `duration`, `prompt_elapsed`, `idle_since`, `focus`, `yolo`, `stash`, `battery`, `title` (right-aligned session badge), and `total_tokens` (session Σ — opt-in only, never shown by default).
+Supported fields: `model`, `context_detail` (used/total tokens), `context_pct` (percent + meter), `cache_hit` (prompt cache hit ratio — resets on model switch and compression), `cache_state` (`● live` while the provider's prompt cache is still warm, `○ cold` once it has expired or the next message must rewrite it after a compaction or model switch; follows the background keep-alives, hidden while the cache lifetime is unknown), `latency` (rolling mean API latency, last 10 calls), `tps` (rolling output tokens/sec, last 10 calls), `compressions`, `bg_tasks`, `bg_processes`, `bg_subagents`, `goal`, `cwd` (CLI session working directory), `git_branch` (CLI local branch; absent outside Git or on detached HEAD), `duration`, `prompt_elapsed`, `idle_since`, `focus`, `yolo`, `stash`, `battery`, `title` (right-aligned session badge), and `total_tokens` (session Σ — opt-in only, never shown by default).
 
 Notes:
 
-- An empty list (the default) keeps the standard set — everything except `total_tokens` and `git_branch`.
+- An empty list (the default) keeps the standard set — everything except `total_tokens`. The CLI shows the working directory and local branch when they fit. The Ink TUI already shows the workspace separately; on a wide terminal it can show both the workspace and the session title.
 - The config controls **visibility, not order**; fields render in their built-in positions.
 - Narrow terminals still drop wide-mode-only fields (`context_detail`, `cache_hit`, `latency`, `tps`, `prompt_elapsed`, `idle_since`) regardless of config (`cache_hit` also shows in the medium ≥52-col tier).
 - `latency`/`tps` stay hidden until API calls have been recorded (e.g. the Codex app-server backend reports no latency).
@@ -3524,7 +3527,7 @@ agent:
   clarify_timeout: 90          # Seconds to wait for user clarification response (0 or less = unlimited)
 ```
 
-When the timeout expires, the agent unblocks with `"outcome": "timed_out"` (answers the user already locked are kept) and continues on its own. On a messaging platform, sending any other message instead of an answer cancels the question at once, and the agent carries on with that message. A clarify prompt is never cut by the generic per-tool deadline (`timeouts.tools.sequential_call`); only `agent.clarify_timeout` bounds the wait.
+By default, when the timeout expires, the agent unblocks with `"outcome": "timed_out"` and keeps any answers the user already locked. Ink can opt in to an [eligible single-choice default](./tui.md#native-decision-deadlines) with `interaction.clarify_timeout_policy`. On a messaging platform, sending any other message instead of an answer cancels the question at once, and the agent carries on with that message. A clarify prompt is never cut by the generic per-tool deadline (`timeouts.tools.sequential_call`); only `agent.clarify_timeout` bounds the wait.
 
 ## Context Files (SOUL.md, AGENTS.md)
 

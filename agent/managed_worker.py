@@ -341,7 +341,7 @@ class WorkerControls:
                         state['event'].set()
 
     def approval(self, data):
-        from approval.gate import observe_gateway_settle
+        from approval.gate import observe_gateway_settle, observe_gateway_wait_start
         prompt_id = data['request_id']
         self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
 
@@ -351,6 +351,8 @@ class WorkerControls:
         # Register after sending, so even an immediate answer cannot withdraw a not-yet-sent card.
         if not observe_gateway_settle(self.route, prompt_id, settled):
             settled(None)
+        observe_gateway_wait_start(self.route, prompt_id, lambda deadline_ms:
+            self.channel.send('prompt_deadline', prompt_id=prompt_id, deadline_ms=deadline_ms))
 
     def clarify(self, questions):
         """clarify_tool's batch contract: ``callback(questions) -> {answers, outcome, notice?}``.

@@ -243,6 +243,7 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     desktop_protocol: str
     profile_name: str
     cwd: str | None = None
+    terminal_backend: str | None = None
     # An ACP session's edit approval policy (``session.mutate edit_policy``): ask / workspace_session / session.
     edit_approval_policy: Literal["ask", "workspace_session", "session"] | None = None
     launch_request: dict[str, JsonValue] | None = None
@@ -482,6 +483,20 @@ canonical_namespace("plugin.{plugin_id}.{name}", prefix="plugin.", capability="p
                     doc="A method a loaded plugin registered with ctx.register_rpc; the result is its handler's "
                         "JSON value. With plugin-rpc-v1 in runtime.describe, -32601 means that plugin method is "
                         "not loaded; without plugin-rpc-v1, clients must not assume plugin RPC is supported.")
+
+
+class NextActionRespondParams(Params):
+    session_id: str
+    offer_id: str
+    action_id: str
+
+
+class NextActionRespondResult(Result):
+    output: str | None = None
+
+
+canonical_method("interaction.next_action.respond", params=NextActionRespondParams, result=NextActionRespondResult,
+                 doc="Consume one explicit, unexpired next-action offer in the owned idle session.")
 
 
 class ClarifyRespondParams(Params):

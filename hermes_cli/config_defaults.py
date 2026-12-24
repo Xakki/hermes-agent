@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_interaction import CLARIFY_TIMEOUT_DEFAULT, INTERACTION_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -27,6 +28,7 @@ DEFAULT_VERCEL_IMAGE = "vercel/sandbox/universal:latest"
 LEGACY_VERCEL_RUNTIME = "node24"  # the seeded pre-49 default, never a user choice
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "interaction": INTERACTION_DEFAULTS,
     "model": "",
     "providers": {},
     "fallback_providers": [],
@@ -204,13 +206,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "verify_on_stop": False,
         # Inactivity warning (seconds), once per run before gateway_timeout; no interrupt. 0 = off.
         "gateway_timeout_warning": 900,
-        # Max seconds any surface (CLI, TUI/Desktop, messaging gateway) blocks an agent awaiting a
-        # clarify-tool reply; then it unblocks with "[user did not respond within Xm]". 0 or less =
-        # unlimited. Resolved by approval/clarify_gateway.py::resolve_clarify_timeout (a legacy
-        # top-level ``clarify.timeout`` still wins when explicitly set).
-        # 90s: an unanswered question must not hold the turn (and the chat) for long. A user who
-        # writes anything instead of answering cancels the question at once and their message runs.
-        "clarify_timeout": 90,
+        "clarify_timeout": CLARIFY_TIMEOUT_DEFAULT,
         # "Still working" status interval (seconds); 0 = off. Lower = faster feedback, more noise;
         # 180 catches spinning weak-model runs before users /restart.
         "gateway_notify_interval": 180,
@@ -2291,10 +2287,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # <HERMES_HOME>/backups/ (``hermes import`` restores; slow on large homes; ``--backup``
         # forces once). off = none (``--no-backup`` forces once). Legacy booleans: true -> full,
         # false -> off.
-        # Pre-update safety backup — ONE consolidated mechanism, three modes: Files over 1 GiB (e.g. a
-        # bloated state.db) are skipped with a warning so the snapshot stays fast. This is the #48200
-        # (wrong-path wipe) safety net.
+        # Pre-update backup is the wrong-path wipe safety net (#48200). Files over 1 GiB
+        # are skipped with a warning so the snapshot stays fast.
         "pre_update_backup": "quick",
+        "branch": "",  # Optional source branch; empty keeps the stock update target selection.
         # Full backup zips to retain (older pruned after each success; floored to 1 so the newest is
         # always kept). The quick snapshot always keeps exactly 1.
         "backup_keep": 5,

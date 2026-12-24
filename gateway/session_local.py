@@ -656,6 +656,8 @@ def local_session_info(authority, ref):
     if pin is not SERVICE_TIER_UNSET:  # a session /fast is the next turn's tier, over the agent's or policy's
         info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or ''))
     if policy:
+        # A viewer can only probe cwd as a local checkout when the session uses the local backend.
+        info['terminal_backend'] = str(json.loads(policy.terminal_json).get('TERMINAL_ENV') or 'local').strip().lower()
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
         info['launch_request'] = json.loads(policy.request_json)

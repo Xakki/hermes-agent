@@ -1240,13 +1240,19 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return prelude
 
     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
-                                        persist_user_message_override, persist_user_timestamp_override):
+                                        persist_user_message_override, persist_user_timestamp_override, *,
+                                        private_review_input=None):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
         from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
+        from gateway.session_automation import detached_review_turn
+        if private_review_input is not None or detached_review_turn.get() is not None:
+            return self._run_private_approval_input(agent, agent_history, private_review_input, (
+                observed_group_context, persist_user_message_override, persist_user_timestamp_override,
+            ))
         session_key = ctx.session_key or ""
         from gateway.run_turn_runner_approval_transport import approval_transport
         notify = approval_transport(self)
@@ -1337,6 +1343,68 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                             clarify_gateway.clear_session(session_key)
             finally:
                 reset_current_session_key(token)
+
+    def _run_private_approval_input(self, agent, history, marker, user_input):
+        from agent.turn_context import _DetachedApprovalInput, _bind_detached_approval_input
+        from gateway.session_automation import _pending_detached_review, detached_review_turn
+        from gateway.session_contract import SessionRef
+        from gateway.session_ingress import owner_viewer_turn
+        from persistence.core.errors import AuthorityRefusal
+
+        ctx = self._ctx
+        ticket = detached_review_turn.get()
+        if ticket is not None:
+            if marker is not None:
+                raise AuthorityRefusal('admission_conflict')
+            marker = _DetachedApprovalInput(ticket.request_id)
+        if (type(marker) is not _DetachedApprovalInput or self._approval_owner is None
+                or owner_viewer_turn.get() is not None or ctx.source.platform != Platform.LOCAL
+                or agent.session_id != ctx.session_id or any(value is not None for value in (
+                    *user_input, ctx.message, ctx.inbound_message_id, ctx.persist_user_message,
+                    ctx.persist_user_display_kind, ctx.persist_user_display_metadata,
+                ))):
+            raise AuthorityRefusal('admission_conflict')
+        authority, session_id, generation = self._approval_owner
+        live = authority.sessions.get(session_id)
+        if live is None or live.source is not ctx.source or live.route != ctx.session_key:
+            raise AuthorityRefusal('admission_conflict')
+        with live.event_stream.lock:
+            detached = live.controls.detached.get(marker.request_id)
+            if detached is None:
+                raise AuthorityRefusal('admission_conflict')
+            lease = detached[0]
+        ref = SessionRef(authority.profile_id, session_id)
+
+        def validate():
+            if ticket is not None:
+                adopted = authority.adopted.get(session_id)
+                if (ticket.authority is not authority or ticket.live is not live or ticket.ref != ref
+                        or ticket.lease is not lease or ticket.generation != generation
+                        or adopted is None or adopted[0] != generation or adopted[1] is not agent
+                        or authority.physical_target(ref) != ctx.session_id):
+                    raise AuthorityRefusal('admission_conflict')
+                ticket.validate()
+            _pending_detached_review(authority, ref, live, lease, marker.request_id)
+
+        def dispatch(args):
+            from approval.gate import observe_local_review_candidate
+            from tools.context import host_feature_refusal
+
+            with live.event_stream.lock:
+                validate()
+                if agent._interrupt_requested or host_feature_refusal('delegation', 'delegate_task'):
+                    return None
+                if args == {'action': 'list'}:
+                    return observe_local_review_candidate(lease, marker.request_id, generation=generation)
+                if (set(args) == {'action', 'request_id', 'child_session_id', 'choice'}
+                        and args['action'] == 'review' and args['request_id'] == marker.request_id
+                        and args['choice'] == 'deny' and type(args['child_session_id']) is str):
+                    return observe_local_review_candidate(lease, marker.request_id, generation=generation,
+                                                          choice='deny', child_session_id=args['child_session_id'])
+                return None
+
+        with _bind_detached_approval_input(agent, marker, validate, dispatch if ticket is not None else None):
+            return agent.run_conversation(None, conversation_history=history, task_id=ctx.session_id)
 
     def _finish_stream_consumer(self, result, agent_history, stream_consumer):
         ctx = self._ctx
@@ -1588,15 +1656,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         combined_ephemeral = self._combined_ephemeral_prompt()
         if policy and policy.skills_prompt:
             combined_ephemeral = "\n\n".join(p for p in (combined_ephemeral, policy.skills_prompt) if p)
-        if policy:
-            # Rotated .env keys reach this turn's config reads (side tasks read config.yaml), as on the
-            # messaging path, where _current_max_iterations() does the same reload; the turn budget
-            # stays the session's own. A bypass session never reads the profile.
-            if not policy.ignore_user_config:
-                _reload_runtime_env_preserving_config_authority()
-            max_iterations = policy.max_turns
-        else:
-            max_iterations = _current_max_iterations()
+        if policy and not policy.ignore_user_config:
+            _reload_runtime_env_preserving_config_authority()
+        max_iterations = policy.max_turns if policy else _current_max_iterations()
         from gateway.hosted_room_execution_policy import current_room_execution_policy
         room = current_room_execution_policy()
         if room is not None:
@@ -1700,6 +1762,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             _history_started = time.monotonic()
             agent_history, observed_group_context, history_media_paths = self._load_turn_history(agent, reused_cached_agent)
             turn_trace_span("history", _history_started, history_rows=len(agent_history or ()))
+            from gateway.session_automation import detached_review_turn
+            if detached_review_turn.get() is not None:
+                return self._run_conversation_with_approval(agent, agent_history, None, None, None)
             persist_msg, persist_ts = self._prepare_turn_message(agent_history)
             compressions = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
             from gateway.session_cli_turn import run_classic_cli_turn

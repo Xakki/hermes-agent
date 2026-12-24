@@ -49,6 +49,17 @@ def _pro_slugs(model_ids):
     return [m for m in model_ids if m.removesuffix("-900k").endswith("-pro")]
 
 
+def test_codex_61_fallback_does_not_expand_luna_catalog(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "hermes_cli.codex_models._fetch_models_from_api", lambda access_token, **_kw: ["gpt-6-luna"]
+    )
+    assert get_codex_model_ids(access_token="test") == ["gpt-6-luna", "gpt-6-luna-900k"]
+    offline = get_codex_model_ids()
+    assert offline[0] == "gpt-6-sol"
+    assert {"gpt-6.1-sol", "gpt-6.1-terra"} <= set(offline)
+
+
 def test_codex_catalog_never_offers_chatgpt_rejected_pro_slugs(monkeypatch, tmp_path):
     """The ChatGPT Codex OAuth backend 400s every ``-pro`` slug (#52492), so
     neither the offline fallback nor forward-compat synthesis over a live
@@ -141,6 +152,23 @@ def test_picker_never_synthesizes_900k_for_pro_or_unknown_slugs():
     out = _finalize_codex_models(["gpt-5.6-sol-pro", "gpt-5.6-nova"])
     assert "gpt-5.6-sol-pro-900k" not in out
     assert "gpt-5.6-nova-900k" not in out
+
+
+@pytest.mark.parametrize("status,expected", [(None, "first"), ("dead", "second"), ("expired", "second")])
+def test_catalog_prefers_pool_priority_over_singleton(monkeypatch, status, expected):
+    from hermes_cli import auth, auth_codex
+
+    rows = [
+        {"priority": 1, "access_token": "second", "base_url": "https://second.example"},
+        {"priority": 0, "access_token": "first", "base_url": "https://first.example", "last_status": status},
+    ]
+    monkeypatch.setattr(auth, "read_credential_pool", lambda provider: rows)
+    monkeypatch.setattr(auth, "_codex_access_token_is_expiring", lambda token, _: token == "first" and status == "expired")
+    monkeypatch.setattr(auth_codex, "_codex_pool_route_base_url", lambda url: url)
+    monkeypatch.setattr(auth, "resolve_codex_runtime_credentials", lambda *, read_only: {"api_key": "third"})
+    assert auth_codex.resolve_codex_catalog_credentials() == (expected, f"https://{expected}.example")
+    rows.clear()
+    assert auth_codex.resolve_codex_catalog_credentials() == ("third", "")
 
 
 def test_catalog_identity_stays_stable_for_rotation_but_changes_with_route(monkeypatch):

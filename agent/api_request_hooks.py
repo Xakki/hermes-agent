@@ -5,14 +5,30 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 """
 import json
 import os
+import re
 import time
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Optional
 
+from agent.redact import redact_sensitive_text
 from agent.usage_pricing import normalize_usage
 
-_SENSITIVE_HOOK_KEYS = {"api_key", "authorization", "proxy_authorization", "cookie", "set_cookie"}
+_SENSITIVE_HOOK_KEYS = {
+    "apikey", "authorization", "proxyauthorization", "cookie", "cookies", "setcookie",
+    "headers", "extraheaders", "requestheaders", "httpheaders",
+    "token", "accesstoken", "refreshtoken", "oauthtoken", "idtoken", "sessiontoken",
+    "clientsecret", "password", "passwd", "secret", "secretkey", "secretaccesskey",
+    "privatekey", "credentials", "passwords", "secrets", "privatekeys",
+    "secretkeys", "apikeys", "apitokens", "accesstokens", "refreshtokens",
+    "authtokens", "oauthtokens", "bearertokens", "sessiontokens", "idtokens",
+    "clientsecrets",
+}
+_AUTH_SCHEME_VALUE_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+([^\s\"']+)")
+_NUMERIC_REQUEST_OPTIONS = (
+    "max_tokens", "max_output_tokens", "max_completion_tokens", "temperature", "top_p", "top_k",
+    "presence_penalty", "frequency_penalty",
+)
 
 
 def _model_dump(value: Any) -> Any:
@@ -31,6 +47,18 @@ def _model_dump(value: Any) -> Any:
 
 class ApiRequestHooksMixin:
     """Hook payload sanitising + ``api_request_error`` dispatch (see module docstring)."""
+
+    def _credential_identity_for_api_request(self) -> dict[str, str]:
+        """Return a locked snapshot for the exact selected pool entry, never a token/key."""
+        pool = getattr(self, "_credential_pool", None)
+        entry_id = getattr(self, "_credential_pool_entry_id", None)
+        api_key = getattr(self, "api_key", None)
+        if not pool or not api_key or not isinstance(entry_id, str) or not re.fullmatch(r"[0-9a-f]{6}", entry_id):
+            return {}
+        with suppress(Exception):
+            if pool.entry_id_for_api_key(api_key) == entry_id:
+                return {"credential_id": entry_id}
+        return {}
 
     def _usage_summary_for_api_request_hook(self, response: Any) -> Optional[dict[str, Any]]:
         """Token buckets for ``post_api_request`` plugins (no raw ``response`` object)."""
@@ -57,32 +85,49 @@ class ApiRequestHooksMixin:
             return 50000
 
     @staticmethod
-    def _is_sensitive_hook_key(key: Any) -> bool:
+    def _is_sensitive_hook_key(key: Any, value: Any = None) -> bool:
         if not isinstance(key, str):
             return False
-        lowered = key.lower().replace("-", "_")
-        return lowered in _SENSITIVE_HOOK_KEYS or lowered.endswith("_api_key")
+        normalized = "".join(char for char in key.lower() if char.isalnum())
+        if normalized in _SENSITIVE_HOOK_KEYS or normalized.endswith((
+            "apikey", "apikeys", "token", "auth", "secret", "secrets", "secretkey",
+            "secretkeys", "privatekeys", "password", "passwords", "passwd",
+            "credential", "credentials",
+        )):
+            return True
+        # Numeric usage/max_tokens are counts; plural token fields containing
+        # strings or structures can hold credential values instead.
+        return normalized.endswith("tokens") and not (
+            value is None or type(value) in (int, float)
+        )
+
+    @staticmethod
+    def _redact_hook_value(value: str) -> str:
+        """Scrub recognizable credential values before a hook sees request options."""
+        safe = redact_sensitive_text(value, force=True, redact_url_credentials=True)
+        return _AUTH_SCHEME_VALUE_RE.sub(r"\1 <redacted>", safe)
 
     @classmethod
     def _hook_jsonable(
         cls, value: Any, *, depth: int = 0, max_depth: int = 8, max_string: int = 8000,
-        max_sequence: int = 200,
+        max_sequence: int = 200, redact_values: bool = False,
     ) -> Any:
         if depth > max_depth:
             return f"<{type(value).__name__} depth limit>"
         if value is None or isinstance(value, (bool, int, float)):
             return value
         if isinstance(value, str):
-            if len(value) > max_string:
-                return value[:max_string] + f"...[truncated {len(value) - max_string} chars]"
-            return value
+            safe = cls._redact_hook_value(value) if redact_values else value
+            if len(safe) > max_string:
+                return safe[:max_string] + f"...[truncated {len(safe) - max_string} chars]"
+            return safe
         if isinstance(value, (bytes, bytearray)):
             return f"<{len(value)} bytes>"
 
         def recurse(item):
             return cls._hook_jsonable(
                 item, depth=depth + 1, max_depth=max_depth, max_string=max_string,
-                max_sequence=max_sequence,
+                max_sequence=max_sequence, redact_values=redact_values,
             )
 
         if isinstance(value, dict):
@@ -91,8 +136,8 @@ class ApiRequestHooksMixin:
                 if idx >= max_sequence:
                     out["_truncated_items"] = len(value) - max_sequence
                     break
-                str_key = str(key)
-                out[str_key] = "<redacted>" if cls._is_sensitive_hook_key(str_key) else recurse(item)
+                str_key = cls._redact_hook_value(str(key)) if redact_values else str(key)
+                out[str_key] = "<redacted>" if cls._is_sensitive_hook_key(str_key, item) else recurse(item)
             return out
         if isinstance(value, (list, tuple, set)):
             seq = list(value)
@@ -112,19 +157,22 @@ class ApiRequestHooksMixin:
         if hasattr(value, "__dict__"):
             with suppress(Exception):
                 return recurse({k: v for k, v in vars(value).items() if not str(k).startswith("_")})
-        return str(value)[:max_string]
+        text = str(value)
+        return (cls._redact_hook_value(text) if redact_values else text)[:max_string]
 
     @classmethod
-    def _sanitize_hook_payload(cls, value: Any) -> Any:
-        """JSON-able payload under the size cap: full → reduced caps → truncated preview."""
+    def _sanitize_hook_payload(
+        cls, value: Any, *, redact_values: bool = False,
+    ) -> Any:
+        """JSON-able payload under the size cap; mark oversized views as truncated."""
         limit = cls._hook_payload_max_chars()
         encoded = ""
         for caps in ({}, {"max_string": 1000, "max_sequence": 50}):
-            payload = cls._hook_jsonable(value, **caps)
+            payload = cls._hook_jsonable(value, redact_values=redact_values, **caps)
             try:
                 encoded = json.dumps(payload, ensure_ascii=False, default=str)
             except Exception:
-                return str(payload)[:limit]
+                return "<serialization failed>" if redact_values else str(payload)[:limit]
             if len(encoded) <= limit:
                 return payload
         return {
@@ -137,7 +185,16 @@ class ApiRequestHooksMixin:
             for key, value in (api_kwargs or {}).items()
             if key not in {"timeout", "http_client"}
         }
-        return self._sanitize_hook_payload({"method": "POST", "body": body})
+        return self._sanitize_hook_payload({"method": "POST", "body": body}, redact_values=True)
+
+    @staticmethod
+    def _api_request_options_for_hook(api_kwargs: Optional[dict[str, Any]]) -> dict[str, Any]:
+        """Only typed sampling and token limits; never copy free-form provider options."""
+        options = api_kwargs or {}
+        return {
+            key: value for key in _NUMERIC_REQUEST_OPTIONS
+            if type(value := options.get(key)) in (int, float)
+        }
 
     def _api_response_payload_for_hook(
         self, response: Any, assistant_message: Any, *, finish_reason: Optional[str]
@@ -157,7 +214,8 @@ class ApiRequestHooksMixin:
                     "tool_calls": tool_calls,
                 },
                 "usage": self._usage_summary_for_api_request_hook(response),
-            }
+            },
+            redact_values=True,
         )
 
     def _invoke_api_request_error_hook(
@@ -165,7 +223,8 @@ class ApiRequestHooksMixin:
         api_start_time: float, api_kwargs: Optional[dict[str, Any]], error_type: str,
         error_message: str, status_code: Optional[int] = None, retry_count: Optional[int] = None,
         max_retries: Optional[int] = None, retryable: Optional[bool] = None,
-        reason: Optional[str] = None,
+        reason: Optional[str] = None, credential_identity: Optional[dict[str, str]] = None,
+        api_mode: Optional[str] = None,
     ) -> None:
         # Lazy module import (not from-import) so tests can replace lifecycle dispatch at this call site.
         with suppress(Exception):
@@ -182,8 +241,9 @@ class ApiRequestHooksMixin:
                 platform=self.platform or "",
                 model=self.model,
                 provider=self.provider,
-                base_url=self.base_url,
-                api_mode=self.api_mode,
+                base_url=self._redact_hook_value(self.base_url or ""),
+                api_mode=api_mode if api_mode is not None else getattr(self, "api_mode", None),
+                credential_id=(credential_identity or {}).get("credential_id"),
                 api_call_count=api_call_count,
                 api_duration=ended_at - api_start_time,
                 started_at=api_start_time,
@@ -193,6 +253,6 @@ class ApiRequestHooksMixin:
                 max_retries=max_retries,
                 retryable=retryable,
                 reason=reason,
-                error={"type": error_type, "message": error_message},
+                error={"type": error_type, "message": self._redact_hook_value(error_message)},
                 request=self._api_request_payload_for_hook(api_kwargs),
             )

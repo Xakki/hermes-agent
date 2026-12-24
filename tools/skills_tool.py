@@ -35,6 +35,7 @@ from tools.skills_tool_plugin import (
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
+from tools.skills_tool_metadata import clear_skill_metadata_cache, read_skill_metadata
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
@@ -56,6 +57,7 @@ def clear_skills_cache() -> None:
     """Drop the scanned catalog so the next listing re-scans (explicit reloads must not wait out the TTL)."""
     global _PARSE_MEMO_GEN
     _SKILLS_CACHE.clear()
+    clear_skill_metadata_cache()
     with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
@@ -427,10 +429,10 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
-                    if not isinstance(description, str):  # memo-shared value: detach it
-                        description = copy.deepcopy(description)
+                    frontmatter, fallback = read_skill_metadata(skill_md)
+                    description = frontmatter.get("description", "")
+                    if not description:  # first non-heading body line (a null value stays null)
+                        description = fallback or description
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],

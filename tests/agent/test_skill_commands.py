@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 import tools.skills_tool as skills_tool_module
+from agent import skill_utils
 from agent.skill_commands import (
     build_preloaded_skills_prompt,
     build_skill_invocation_message,
@@ -351,13 +352,11 @@ class TestScanSkillCommands:
         import logging as _logging
         import threading
 
-        import tools.skills_tool as _skills_tool
-
         skill_count = 5
         for index in range(skill_count):
             _make_skill(tmp_path, f"skill-{index}")
 
-        real_parse = _skills_tool._parse_frontmatter
+        real_parse = skill_utils.parse_frontmatter
         parked = threading.Event()
         other_scan_finished = threading.Event()
         already_parked = threading.local()
@@ -375,7 +374,7 @@ class TestScanSkillCommands:
             return real_parse(content)
 
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path), patch(
-            "tools.skills_tool._parse_frontmatter", parking_parse
+            "agent.skill_utils.parse_frontmatter", parking_parse
         ):
             with caplog.at_level(_logging.WARNING, logger="agent.skill_commands"):
                 background = threading.Thread(
@@ -451,7 +450,7 @@ class TestScanSkillCommands:
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
             scan_skill_commands()
 
-        real_parse = _skills_tool._parse_frontmatter
+        real_parse = skill_utils.parse_frontmatter
         observed_sizes = []
 
         def observing_parse(content):
@@ -466,8 +465,11 @@ class TestScanSkillCommands:
             return real_parse(content)
 
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path), patch(
-            "tools.skills_tool._parse_frontmatter", observing_parse
+            "agent.skill_utils.parse_frontmatter", observing_parse
         ):
+            # Force I/O so the observer exercises publication during a rebuild,
+            # rather than correctly reusing the metadata from the first scan.
+            _skills_tool.clear_skills_cache()
             scan_skill_commands()
 
         # Every mid-scan observation shows the complete previous map, never a

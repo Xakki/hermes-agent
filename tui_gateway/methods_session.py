@@ -7,9 +7,9 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
-from .resume import child_history as _resume_child_history
-from .resume import read_with_retry as _resume_read_with_retry
-from .resume import read_history as _resume_read_history
+from .methods_profiles import _display_count_field
+from .resume import child_history as _resume_child_history, read_history as _resume_read_history, read_with_retry as _resume_read_with_retry
+from .session_workdir import _enrich_session_git_meta
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -102,16 +102,15 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
     """Compact session.list row; ``tip_row``/``resolved_id`` come from the compression tip.
     ``persistence`` adds ``live_message_count`` (see ``_display_count_field``)."""
     tip_row = tip_row or row
+    _enrich_session_git_meta(row, tip_row)
     return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
             "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
             "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
-            "source": row.get("source") or "",
-            # Durable lineage root for compressed conversations — the same field REST
-            # projects (api_server._session_response); RPC consumers (desktop pinning /
-            # lineage dedup) group on it. #66663.
-            "_lineage_root_id": row.get("_lineage_root_id"),
-            **({} if persistence is None
-               else _display_count_field(persistence, row["id"] if resolved_id is None else resolved_id))}
+            "source": row.get("source") or "", "cwd": row.get("cwd") or None,
+            "git_repo_root": tip_row.get("git_repo_root") or None, "git_branch": tip_row.get("git_branch") or None,
+            "last_activity_at": tip_row.get("last_activity_at"), "_lineage_root_id": row.get("_lineage_root_id"),
+            **({} if persistence is None else _display_count_field(
+                persistence, row["id"] if resolved_id is None else resolved_id))}
 
 
 def _row_of(record) -> dict | None:

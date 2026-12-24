@@ -3336,6 +3336,7 @@ export interface ClarifyLockParams {
   request_id: string
   question_id: string
   answer?: unknown
+  option_id?: string | null
   profile?: string | null
 }
 /** ``remaining`` lists the qids still unanswered; the lock that empties it resolves the request. ``expired``: the wait already ended (timeout / cancel) — not an error. */
@@ -3775,6 +3776,10 @@ export interface SessionListRow {
   preview?: string
   started_at?: number
   message_count?: number
+  cwd?: string | null
+  git_repo_root?: string | null
+  git_branch?: string | null
+  last_activity_at?: number | null
   live_message_count?: number | null
   source?: string
   _lineage_root_id?: string | null
@@ -5369,6 +5374,7 @@ export interface CanonicalSessionInfo {
   desktop_protocol: string
   profile_name: string
   cwd?: string | null
+  terminal_backend?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
   client?: CanonicalClientLabel | null
@@ -5533,6 +5539,14 @@ export interface SkinPayload {
   help_header?: string
   profile?: string | null
   [key: string]: unknown
+}
+export interface NextActionRespondParams {
+  session_id: string
+  offer_id: string
+  action_id: string
+}
+export interface NextActionRespondResult {
+  output?: string | null
 }
 export interface ClarifyRespondParams {
   session_id: string
@@ -5794,6 +5808,7 @@ export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
   prompt_id: string
   execution_generation: number
+  detached?: true | null
   choices: string[]
   command?: string | null
   description?: string | null
@@ -5801,6 +5816,7 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  deadline_ms?: number | null
   created_at?: number | null
   deadline_at?: number | null
   remaining_s?: number | null
@@ -5834,6 +5850,7 @@ export interface CanonicalSnapshotInfo {
   profile_name?: string | null
   cwd?: string | null
   terminal_backend?: string | null
+  git_repo_root?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
   client?: CanonicalClientLabel | null
@@ -5873,6 +5890,7 @@ export interface CanonicalListParams {
   title?: string | null
   include_hidden?: boolean
   workspace?: string | null
+  workspace_cwd?: string | null
   picker?: boolean
   query?: string | null
   cursor?: string | null
@@ -5896,7 +5914,9 @@ export interface CanonicalSessionListRow {
   preview?: string | null
   last_reply?: string | null
   cwd?: string | null
+  git_repo_root?: string | null
   git_branch?: string | null
+  last_activity_at?: number | null
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
@@ -6245,6 +6265,8 @@ export interface ClarifyRequestParams {
   session_id: string
   questions: ClarifyQuestion[]
   answers?: Record<string, string | null> | null
+  deadline_ms?: number | null
+  timeout_choices?: Record<string, ClarifyTimeoutChoice> | null
   owner?: string | null
 }
 export interface ClarifyQuestion {
@@ -6252,6 +6274,11 @@ export interface ClarifyQuestion {
   question: string
   choices?: string[] | null
   multi_select?: boolean
+  option_ids?: string[] | null
+}
+export interface ClarifyTimeoutChoice {
+  option_id: string
+  label: string
 }
 /** ``{answers}`` for the whole set (early locks go through the ``clarify.lock`` RPC); a response without ``answers`` is cancel-all. ``outcome`` (optional): how the viewer's own panel ended, as main's classic CLI reports it (``timed_out`` keeps the answers locked before its deadline). */
 export interface ClarifyResult {
@@ -6322,6 +6349,7 @@ export interface SetupBuildAnswer {
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
+  deadline_ms?: number | null
   command?: string
   description?: string
   choices?: ApprovalChoice[]
@@ -6556,10 +6584,21 @@ export interface ConnectionUpdatePayload {
 }
 /** ``tools/connectors/contract.py::Actor``. */
 export type ConnectionActor = 'user' | 'backend_watcher' | 'clock'
+export interface RequestDeadlinePayload {
+  id: string
+  method: string
+  deadline_ms: number
+}
 export interface RequestCancelPayload {
   id: string
   method: string
   reason: string
+  clarify_decisions?: Record<string, ClarifyDecision> | null
+}
+export interface ClarifyDecision {
+  option_id: string
+  label: string
+  origin: 'manual' | 'timeout'
 }
 export interface DisplayStatusPayload {
   profile: string
@@ -6593,6 +6632,20 @@ export interface DisplayInstallDonePayload {
   profile_key: string
   code: number
   status: DisplayStatus
+}
+export interface NextActionOfferPayload {
+  id: string
+  deadline_ms: number
+  show_countdown: boolean
+  actions: NextActionItem[]
+}
+export interface NextActionItem {
+  id: string
+  label: string
+  description: string
+}
+export interface NextActionClosedPayload {
+  id: string
 }
 /** ``tui_gateway/entry.py`` (stdio) / ``tui_gateway/ws.py`` (WebSocket) first frame. */
 export interface GatewayReadyPayload {
@@ -7978,6 +8031,8 @@ export interface CanonicalRpcMethods {
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
+  /** Consume one explicit, unexpired next-action offer in the owned idle session. */
+  'interaction.next_action.respond': { params: NextActionRespondParams; result: NextActionRespondResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
@@ -8070,6 +8125,7 @@ export const CANONICAL_RPC_METHODS = [
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
+  'interaction.next_action.respond',
   'kanban.run',
   'profiles.list',
   'prompt.cancel',
@@ -8224,6 +8280,10 @@ export interface BackendGatewayEventMap {
   'gateway.ready': GatewayReadyPayload
   /** A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state. */
   'groups.changed': GroupsChangedPayload
+  /** Explicit next actions for an idle session. */
+  'interaction.next_action': NextActionOfferPayload
+  /** The owner consumed the next-action offer. */
+  'interaction.next_action_closed': NextActionClosedPayload
   /** The turn ended: final text, usage and outcome. */
   'message.complete': MessageCompletePayload
   /** One streamed chunk of the assistant reply (null text: segment boundary). */
@@ -8288,6 +8348,8 @@ export interface BackendGatewayEventMap {
   'reasoning.delta': StreamDeltaPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
+  /** Display deadline for an open native server request. */
+  'request.deadline': RequestDeadlinePayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
   /** Persisted goal / loop / heartbeat state changed. */
@@ -8374,6 +8436,8 @@ export const GATEWAY_EVENT_TYPES = [
   'free_tier.challenge',
   'gateway.ready',
   'groups.changed',
+  'interaction.next_action',
+  'interaction.next_action_closed',
   'message.complete',
   'message.delta',
   'message.interim',
@@ -8406,6 +8470,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reasoning.available',
   'reasoning.delta',
   'request.cancel',
+  'request.deadline',
   'review.summary',
   'session.control.update',
   'session.info',

@@ -15,6 +15,7 @@ import { ConnectionSetupOverlay } from './connectionSetupOverlay.js'
 import { ConnectorsOverlay } from './connectorsOverlay.js'
 import { SecretPrompt, SudoPrompt, VaultCodePrompt, VaultSaveLoginPrompt, VaultUnlockPrompt } from './maskedPrompt.js'
 import { ModelPicker } from './modelPicker.js'
+import { NextActionPrompt } from './nextActionPrompt.js'
 import { OverlayHint } from './overlayControls.js'
 import { listRowStyle } from './overlayPrimitives.js'
 import { PetPicker } from './petPicker.js'
@@ -186,6 +187,15 @@ export function PromptZone({
     )
   }
 
+  if (overlay.nextAction && !overlay.clarify && !overlay.sudo && !overlay.secret &&
+      !overlay.vaultUnlock && !overlay.vaultCode && !overlay.vaultSaveLogin) {
+    return (
+      <PromptCell cols={cols} id="next-action">
+        <NextActionPrompt card={overlay.nextAction} key={overlay.nextAction.id} />
+      </PromptCell>
+    )
+  }
+
   if (overlay.clarify) {
     return (
       <PromptCell cols={cols} id="clarify">
@@ -323,6 +333,7 @@ export function FloatingOverlays({
           <ActiveSessionSwitcher
             currentSessionId={sid}
             gw={gw}
+            key={overlay.sessions === 'resume' ? 'resume' : 'sessions'}
             maxWidth={width}
             onCancel={() => patchOverlayState({ sessions: false })}
             onClose={onActiveSessionClose}
@@ -330,6 +341,7 @@ export function FloatingOverlays({
             onNewPrompt={onNewPromptSession}
             onResume={onResumeSelect}
             onSelect={onActiveSessionSelect}
+            resumePicker={overlay.sessions === 'resume'}
             t={theme}
           />
         </FloatBox>

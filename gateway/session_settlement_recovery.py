@@ -450,6 +450,9 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             drop_producer_turn(authority, sibling)
             await authority._resolve_settled_waiter(sibling, None)
         await authority._resolve_settled_waiter(admission_id, response)
+        if settled is not None:
+            from gateway.session_next_action import candidate
+            candidate(live, row, settled, response)
         return True
     finally:
         # A resolution that raced this drain handed its collection here (``_resolved_unknown``):

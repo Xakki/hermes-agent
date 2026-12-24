@@ -22,6 +22,7 @@ import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq, DetailsMode, Msg, PanelSection, SecretReq, SectionVisibility, SlashCatalog, SudoReq, VaultCodeReq, VaultSaveLoginReq, VaultUnlockReq } from '../types.js'
 
 import type { RewindSubmission } from './backtrackStore.js'
+import type { NextActionCard } from './nextAction.js'
 import type { SubmissionDestination } from './submissionDestination.js'
 
 export interface StateSetter<T> {
@@ -293,6 +294,7 @@ export interface OverlayState {
   widget: ActiveWidget | null
   journey: boolean
   modelPicker: boolean | { refresh?: boolean }
+  nextAction: NextActionCard | null
   pager: null | PagerState
   petPicker: boolean
   pluginsHub: boolean
@@ -301,7 +303,7 @@ export interface OverlayState {
   vaultCode: null | VaultCodeReq
   vaultSaveLogin: null | VaultSaveLoginReq
   vaultUnlock: null | VaultUnlockReq
-  sessions: boolean
+  sessions: boolean | 'resume'
   skillsHub: boolean
   subscription: SubscriptionOverlayState | null
   sudo: null | SudoReq
@@ -740,7 +742,7 @@ export interface AppOverlaysProps {
   onApprovalChoice: (choice: string) => void
   onApprovalTell: (text: string) => void
   onClarifyCancel: () => void
-  onClarifyQuestionAnswer: (qid: string, value: string) => void
+  onClarifyQuestionAnswer: (qid: string, value: string, optionId?: string) => void
   onActiveSessionSelect: (sessionId: string) => void
   onActiveSessionClose: (sessionId: string) => Promise<null | SessionCloseResponse>
   onModelSelect: (value: string) => void

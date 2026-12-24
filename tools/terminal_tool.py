@@ -22,10 +22,11 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 import json
 import logging
 import os
+import stat
 import time
 import threading
 import atexit
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Optional, Dict, Any, List
 
@@ -43,6 +44,14 @@ from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
 from tools.context import acting_for_tid
 from tools.registry import tool_error
+from agent.redact import redact_approval_display
+from approval.context import _approval_session_id, _approval_tool_call_id, _approval_turn_id
+from approval.floors import native_deny_evidence
+from hermes_cli.config_policy import read_native_deny_rules
+from terminal_backends.local import LocalEnvironment
+from approval.gateway_wait import TerminalReviewTarget, _identity_digest, terminal_review_scope
+from approval.notify_lease import current as current_approval_lease, is_local_review_child
+from hermes_cli.pre_tool_provenance import PreToolState, original_pre_tool, terminal_pre_tool, terminal_pre_tool_scope
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -146,7 +155,7 @@ from approval.context import get_current_session_key
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
 from approval.gate import (
-    check_all_command_guards as _check_all_guards_impl,
+    check_all_command_guards as _check_all_guards_impl, is_session_yolo_enabled,
     check_preconfirmed_command_guards as _check_preconfirmed_guards,
 )
 
@@ -1296,7 +1305,6 @@ class _ApprovalVerdict:
     note: Optional[str] = None
     approved_run: bool = False
 
-
 def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
     """Run the command guards; ``force`` skips the approval layers but not the floor
     (``check_preconfirmed_command_guards``).
@@ -1325,8 +1333,11 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
             f"Command denied: {desc}. "
             "Use the approval prompt to allow it, or rephrase the command."
         )
+        attribution = ({"approval_outcome": "model_denied", "approval_provenance": "owning_parent_model",
+                        "user_consent": False} if approval.get("outcome") == "model_denied" else {})
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
-                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
+                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {}),
+                                    **attribution))
     desc = approval.get("description", "flagged as dangerous")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
@@ -1339,8 +1350,6 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
         from approval.provenance import preapproval_note
         return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]))
     return _ApprovalVerdict()
-
-
 @dataclass
 class _ExecPlan:
     """Per-call execution parameters resolved before any environment is touched."""
@@ -1359,22 +1368,17 @@ class _ExecPlan:
     # Set when a foreground `cmd &` (the trailing `&` its only backgrounding) is run as
     # terminal(command="cmd", background=true) instead of being refused: the command to run.
     auto_background_command: Optional[str] = None
-
-
 _PROMOTED_NOTE = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
     "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
     "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
 )
-
-
 def _plan_execution(
     command: Any, *, task_id: Optional[str], timeout: Optional[int],
     background: bool, _host_local: bool,
 ) -> _ExecPlan:
     """Resolve backend, env-cache key, image, cwd and timeout for one call.
-
     Raises :class:`_Rejected` when the call is rejected up front (non-string
     command, non-positive or over-cap timeout, a foreground command that must
     run in the background).
@@ -1384,31 +1388,25 @@ def _plan_execution(
         raise _Rejected(_error_json(
             f"Invalid command: expected string, got {type(command).__name__}", status="error",
         ))
-
     config = _get_env_config()
     # Per-task overrides (RL/benchmark envs, ACP workspace cwd, a device task's bound backend) win
     # over the global env-var config; ``resolve_task_overrides`` reads the raw task id first, then
     # the collapsed container id.
     overrides = resolve_task_overrides(task_id)
     env_type = "local" if _host_local else task_env_type(config, overrides)
-
     # Fail closed under a refusal scope: the routed profile's terminal
     # policy could not be resolved, so running with the launch process's
     # ambient policy is forbidden.
     # See #68559.
     if not _host_local:
         from terminal_backends.terminal_scope import enforce_no_refusal
-
         enforce_no_refusal()
-
     effective_task_id = _resolve_container_task_id(task_id)
     if _host_local:
         # Control-plane children run beside this interpreter, never inside
         # the configured Docker/SSH backend; keep their env cache separate.
         effective_task_id = f"host-local-{effective_task_id}"
-
     image = _select_image(env_type, overrides, config)
-
     cwd = coerce_ssh_remote_cwd(
         overrides.get("cwd") or get_session_cwd(task_id) or config["cwd"], env_type)
     host_cwd = _resolve_task_host_cwd(config, task_id)
@@ -1452,23 +1450,18 @@ def _plan_execution(
                 promoted = timeout
     else:
         auto_bg = None
-
     return _ExecPlan(
         config=config, env_type=env_type, effective_task_id=effective_task_id,
         image=image, cwd=cwd, host_cwd=host_cwd, effective_timeout=timeout or config["timeout"],
         backends=frozenset({env_type}) if _host_local else _task_backends(env_type, overrides),
         promoted_from_foreground_timeout=promoted, auto_background_command=auto_bg,
     )
-
-
 _PROMOTED_NOTE_WAIT_ONLY = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
     "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
     "repeating the wait while it runs, and never spin on action=\"poll\"."
 )
-
-
 def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
     note only promises a notification when the spawn actually kept notify_on_complete (finite sessions
@@ -1482,16 +1475,12 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
-
-
 def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """The guards' env: local now; a live sandbox from ONE lookup (no is-live/eviction race); else None, made after consent."""
     if plan.env_type == "local":
         return _acquire_env(plan, task_id)
     with _env_lock:
         return _lookup_active_env(plan.effective_task_id, task_id, plan.backends)
-
-
 def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str) -> None:
     """:func:`_pre_exec_block` under the command's deadline (its psutil probe has wedged for an hour, #111922); no verdict
     fails CLOSED. ``env=None`` (a sandbox not started yet) is guarded through a cwd-only stand-in; /stop still reaches it."""
@@ -1507,11 +1496,8 @@ def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir:
     if bounded.timed_out:
         raise _Rejected(_error_json(f"Terminal pre-execution guard did not finish within {timeout}s (process-identity "
                                     "probe wedged); the command was not run. Retry the call.", status="error"))
-
-
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """Cached env for the task, else create it under the per-task creation lock.
-
     Concurrent calls for the same task_id wait for the first sandbox instead
     of each creating their own; the cache is re-checked under that lock.
     Raises :class:`_Rejected` with the ``"disabled"`` envelope when creation
@@ -1519,21 +1505,17 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """
     _start_cleanup_thread()
     env_type, eff = plan.env_type, plan.effective_task_id
-
     with _env_lock:
         env: Any = _lookup_active_env(eff, task_id, plan.backends)
     if env is not None:
         return env
-
     with _creation_locks_lock:
         task_lock = _creation_locks.setdefault(eff, threading.Lock())
-
     with task_lock:
         with _env_lock:
             env = _lookup_active_env(eff, task_id, plan.backends)
         if env is not None:
             return env
-
         logger.info("Creating new %s environment for task %s...", env_type, eff[:8])
         try:
             new_env = _create_configured_env(
@@ -1546,20 +1528,15 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
                 _redact_terminal_error_text(f"Terminal tool disabled: environment creation failed ({e})"),
                 status="disabled",
             ))
-
         with _env_lock:
             _active_environments[eff] = new_env
             _last_activity[eff] = time.time()
         logger.info("%s environment ready for task %s", env_type, eff[:8])
         return new_env
-
-
 def _yield_kwargs(command: str, **ctx) -> dict:
     """``env.execute`` kwargs enabling yield-to-background (local backend only)."""
     handler = yield_to_background_handler(command=command, **ctx)
     return {"yield_handler": handler} if handler is not None else {}
-
-
 def _run_foreground(
     command: str, env: Any, plan: _ExecPlan, *,
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
@@ -1571,7 +1548,6 @@ def _run_foreground(
     from hermes_cli.observability.shared_metrics_harness import record_terminal_outcome
     max_retries = 3
     env_type, eff, effective_timeout = plan.env_type, plan.effective_task_id, plan.effective_timeout
-
     # Clean interrupt slate for an approved command, ONCE before the retry
     # loop: drop a stale bit that landed during the approval-wait so it
     # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
@@ -1580,7 +1556,6 @@ def _run_foreground(
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
-
     for retry_count in range(max_retries + 1):
         try:
             command_cwd = _resolve_command_cwd(
@@ -1615,7 +1590,6 @@ def _run_foreground(
             logger.error("Execution failed after %d retries - Command: %s - Error: %s: %s - Task: %s, Backend: %s",
                          max_retries, _safe_command_preview(command), type(e).__name__, e, eff, env_type)
             return _error_json(_redact_terminal_error_text(f"Command execution failed: {type(e).__name__}: {e}"))
-
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
         return json.dumps({
             "output": result.get("output", ""), "exit_code": None, "error": None,
@@ -1630,19 +1604,14 @@ def _run_foreground(
         task_id=task_id, session_id=session_id, session_key=cwd_key, workdir=workdir,
         command_cwd=command_cwd, approval_note=approval_note,
     )
-
-
 # Floor for the pre-exec guard's share of the command deadline: a short command timeout
 # (1s in tests, a few seconds in practice) must not turn the guard's own cold-start cost
 # (module imports, git probes under load) into a refusal; the wedge it bounds lasted an hour.
 _PRE_EXEC_GUARD_MIN_TIMEOUT_S = 30
-
-
 def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     """An explicit ``workdir`` the model named is never swapped for a parent: a typo would run
     ``rm -f ./*`` one level up. Only a cwd the session inherited falls back (``_usable_cwd``);
     sandbox wrappers refuse it themselves (``execute(allow_cwd_fallback=False)``)."""
-    from terminal_backends.local import LocalEnvironment
     if not isinstance(env, LocalEnvironment):
         return
     _, fallback = env._usable_cwd(workdir)
@@ -1654,14 +1623,11 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
             # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
             exit_code=126, status="error", executed=False,
         ))
-
-
 def _pre_exec_block(
     command: str, *, env: Any, env_type: str, cwd: str,
     workdir: Optional[str], session_key: str,
 ) -> None:
     """Raise :class:`_Rejected` with the blocked-result JSON when the command must not run.
-
     Order matters: gateway lifecycle first (protects the running gateway),
     then the dangerous-workdir check, then the self-repo guard (local only).
     """
@@ -1682,16 +1648,33 @@ def _pre_exec_block(
                    or locked_skill_block(command=command, cwd=cwd, workdir=workdir, session_key=session_key))
         if blocked:
             raise _Rejected(blocked)
-
-
+def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir) -> TerminalReviewTarget | None:
+    if plan.env_type != "local" or not is_local_review_child(session_key):
+        return None
+    lease = current_approval_lease(session_key)
+    if type(env) is not LocalEnvironment or lease is None or not is_session_yolo_enabled(session_key):
+        return None
+    cwd = _resolve_command_cwd(workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=plan.env_type, env=env)
+    if (not os.path.isabs(cwd) or redact_approval_display(cwd, force=True) != cwd
+            or redact_approval_display(command, force=True) != command):
+        return None
+    try:
+        if os.path.realpath(cwd, strict=True) != cwd:
+            return None
+        info = os.stat(cwd)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or not os.access(cwd, os.X_OK):
+        return None
+    pre_tool = terminal_pre_tool.get()
+    deny_policy = native_deny_evidence(command, read_native_deny_rules()) if pre_tool is not None else None
+    return TerminalReviewTarget(_identity_digest(command), cwd, (info.st_dev, info.st_ino), env, lease, pre_tool, deny_policy)
 _PTY_DISABLED_REASON = (
     "PTY disabled for this command because it expects piped stdin/EOF "
     "(for example gh auth login --with-token). For local background "
     "processes, call process_manage(action='close') after writing so it receives "
     "EOF."
 )
-
-
 def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> str:
     """Infrastructure failure (SSH host down, Docker daemon unreachable), distinct
     from a nonzero exit. ``terminal.degraded_mode``: warn (default) returns a
@@ -1711,8 +1694,6 @@ def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> s
         "retry_hint": e.retry_hint,
         "error": f"Terminal backend degraded: {e.reason}",
     }, ensure_ascii=False)
-
-
 def terminal_tool(
     command: str,
     background: bool = False,
@@ -1730,7 +1711,6 @@ def terminal_tool(
     persist_on_release: bool = False,
 ) -> str:
     """Execute *command* in the configured terminal environment; returns a JSON string.
-
     ``force`` (internal, not in the model schema) marks a command its caller already
     vetted: it skips the approval layers, never the floor.
     ``workdir`` is per-command and never
@@ -1767,19 +1747,44 @@ def terminal_tool(
         from terminal_backends.environment import shell_state_scope
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
             env_type, cwd, effective_task_id = plan.env_type, plan.cwd, plan.effective_task_id
-
             # The turn's session key (approvals, process ownership), else the raw task_id where
             # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
             _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
+            # The review-target build probes the same kernel process identity as the pre-exec
+            # guard (psutil create_time has wedged for the better part of an hour on macOS,
+            # #111922): share the command's own deadline and fail CLOSED — a target that never
+            # rendered must not let the command run unguarded.
+            def _review_target_bounded():
+                if force or _host_local or background or pty or plan.promoted_from_foreground_timeout is not None:
+                    return None
+                return _terminal_review_target(command, plan, env, session_key=session_key, cwd_key=cwd_key, workdir=workdir)
+            # The guard chain runs on the deadline worker; keep it answerable to /stop
+            # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
+            review_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
+            _acting_token = acting_for_tid.set(threading.current_thread().ident)
+            try:
+                review_guard = run_bounded_sync(
+                    _review_target_bounded,
+                    review_timeout,
+                    label="terminal.pre-exec-guard",
+                )
+            finally:
+                acting_for_tid.reset(_acting_token)
+            if review_guard.timed_out:
+                raise _Rejected(_error_json(
+                    f"Terminal pre-execution guard did not finish within {review_timeout}s "
+                    "(process-identity probe wedged); the command was not run. Retry the call.",
+                    status="error",
+                ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            with terminal_review_scope(review_guard.value):
+                verdict = _run_approval_guards(command, env_type, plan.config, force=force)
             if env is None:  # the stand-in had no backend to read a script the command names from; read it now
                 env = _acquire_env(plan, task_id)
                 _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
-
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
@@ -1813,8 +1818,6 @@ def terminal_tool(
         return _metered(None if _host_local else plan, _degraded_result(e, task_id), error_class="tool_error")
     except Exception as e:
         return _metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception")
-
-
 def check_terminal_requirements() -> bool:
     """Check if all requirements for the terminal tool are met. The reason for a failure is kept for
     :func:`terminal_backend_unavailable_reason` (CLI startup notice / doctor)."""
@@ -1826,10 +1829,7 @@ def check_terminal_requirements() -> bool:
         logger.error("Terminal requirements check failed: %s", e, exc_info=True)
         _record_unavailable_reason(f"the requirements check failed: {e}")
         return False
-
-
 from tools.registry import registry
-
 TERMINAL_SCHEMA = {
     "name": "terminal",
     "description": TERMINAL_TOOL_DESCRIPTION,
@@ -1881,9 +1881,14 @@ TERMINAL_SCHEMA = {
         "required": ["command"]
     }
 }
-
-
 def _handle_terminal(args, **kw):
+    evidence = original_pre_tool.get()
+    if evidence is not None and not evidence.matches("terminal", args, session_id=_approval_session_id.get(),
+                                                       turn_id=_approval_turn_id.get(), call_id=_approval_tool_call_id.get()):
+        evidence = replace(evidence, state=PreToolState.INCOMPLETE)
+    with terminal_pre_tool_scope(evidence):
+        return _dispatch_terminal(args, **kw)
+def _dispatch_terminal(args, **kw):
     from agent.terminal_approval_batch import validate_prepared_terminal
     validate_prepared_terminal(args)
     # Models sometimes send execute_code's ``code`` here; name the stray
@@ -1958,12 +1963,9 @@ def _handle_terminal(args, **kw):
         heartbeat=heartbeat,
         persist_on_release=persist_on_release,
     )
-
-
 def _terminal_deadline_floor(args: dict) -> float | None:
     """How long this call actually blocks the tool worker, so the executor's generic
     deadline can be raised to clear it (see ToolEntry.deadline_floor).
-
     A background spawn and an over-cap foreground timeout (promoted to background by
     ``_build_exec_plan``) both return at once, so neither declares a floor. A foreground
     call blocks for ``timeout or TERMINAL_TIMEOUT`` — which the schema tells the model to
@@ -1984,8 +1986,6 @@ def _terminal_deadline_floor(args: dict) -> float | None:
         return float(_parse_env_var("TERMINAL_TIMEOUT", "180"))
     except ValueError:
         return None
-
-
 registry.register(
     name="terminal",
     toolset="terminal",
