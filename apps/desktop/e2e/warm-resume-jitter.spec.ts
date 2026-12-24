@@ -30,7 +30,7 @@
  * Prerequisite: `pnpm run build` must have been run so dist/ exists.
  */
 
-import { type Page } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
 import { writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config'
 import { startMockServer } from '../../../tests-js/scripts/mock-server'
@@ -216,9 +216,7 @@ async function installRenderCounter(
     }
 
     const observer = new MutationObserver(records => {
-      if (state.stopped) {
-        return
-      }
+      if (state.stopped) {return}
       let batchAdded = 0
       for (const record of records) {
         state.mutations += 1
@@ -228,9 +226,7 @@ async function installRenderCounter(
       }
       if (batchAdded > 0) {
         currentBatch += batchAdded
-        if (flushTimer) {
-          clearTimeout(flushTimer)
-        }
+        if (flushTimer) {clearTimeout(flushTimer)}
         flushTimer = setTimeout(flush, 5)
       }
     })
@@ -352,8 +348,7 @@ function assertNoRepaint(result: { bursts: number; mutations: number; timeline: 
   ).toBe(0)
 }
 
-test('tab reactivation preserves the mounted transcript without repainting', async () => {
-  const testInfo = test.info()
+test('tab reactivation preserves the mounted transcript without repainting', async ({}, testInfo) => {
   const page = fixture!.page
 
   // Wait for the sidebar to populate with our seeded session.
