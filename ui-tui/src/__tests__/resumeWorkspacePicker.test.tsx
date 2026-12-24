@@ -6,34 +6,31 @@ import { expect, it, vi } from 'vitest'
 import { ActiveSessionSwitcher } from '../components/activeSessionSwitcher.js'
 import { DEFAULT_THEME } from '../theme.js'
 
-interface SessionInfo {
-  id: string
-  title: string
-  cwd: string
-  git_repo_root: string
-  git_branch: string
-  started_at: number
-  last_activity_at: number
-  message_count: number
+interface PickerOptions {
+  info?: { cwd?: string; git_repo_root?: string }
+  cwd?: string
+  columns?: number
+  supported?: boolean
+  resumePicker?: boolean
 }
 
-const makeSessionInfo = (overrides: Partial<SessionInfo>) => ({
-  id: 'current',
-  title: 'Current conversation',
-  cwd: overrides.cwd || '/owner/pkg',
-  git_repo_root: overrides.git_repo_root || '/owner',
-  git_branch: overrides.git_branch || 'topic',
-  started_at: overrides.started_at ?? Date.now() / 1000 - 90000,
-  last_activity_at: overrides.last_activity_at ?? Date.now() / 1000,
-  message_count: overrides.message_count ?? 3
-})
-
-const setup = (info: SessionInfo, columns = 110, supported = true, resumePicker = true) => {
+const setup = ({ info = {}, cwd = '/owner/pkg', columns = 110, supported = true, resumePicker = true }: PickerOptions = {}) => {
+  const current = {
+    id: 'current',
+    title: 'Current conversation',
+    cwd,
+    git_repo_root: '/owner',
+    git_branch: 'topic',
+    started_at: Date.now() / 1000 - 90000,
+    last_activity_at: Date.now() / 1000,
+    message_count: 3
+  }
   const request = vi.fn(
-    async (method, params) => {
+    async (method: string, params: { scope?: string; workspace?: string; workspace_cwd?: string }) => {
       if (method === 'session.info') {
         return info
       }
+
       return {
         scope: params.scope ?? 'live',
         sessions:
@@ -41,17 +38,19 @@ const setup = (info: SessionInfo, columns = 110, supported = true, resumePicker 
             ? params.workspace || params.workspace_cwd
               ? []
               : [{ id: 'other', title: 'Other conversation' }]
-            : [{ id: 'live', title: 'Current conversation', cwd: (info as any).cwd, git_repo_root: (info as any).git_repo_root, git_branch: (info as any).git_branch, started_at: (info as any).started_at, last_activity_at: (info as any).last_activity_at, message_count: (info as any).message_count }]
+            : [current]
       }
     }
   )
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn(), ref: vi.fn(), unref: vi.fn() })
   const stdout = Object.assign(new PassThrough(), { columns, rows: 32, isTTY: false })
   let output = ''
-  stdout.on('data', chunk => { output = chunk.toString() })
+  stdout.on('data', chunk => {
+    output = chunk.toString()
+  })
   const element = (
     <ActiveSessionSwitcher
-      currentSessionId='live'
+      currentSessionId="current"
       gw={{ isCanonical: supported, sessionListPicker: supported, sessionListWorkspaceCwd: supported, request } as any}
       maxWidth={columns - 2}
       onCancel={vi.fn()}
@@ -65,77 +64,206 @@ const setup = (info: SessionInfo, columns = 110, supported = true, resumePicker 
     />
   )
   const instance = renderSync(element, { stdin, stdout, stderr: new PassThrough(), patchConsole: false } as any)
-  const frame = async (text: string) => {
-    instance.rerender(element)
-    expect(output).toContain(text)
-  }
+  const frame = (text: string) =>
+    vi.waitFor(() => {
+      instance.rerender(element)
+      expect(output).toContain(text)
+    })
+
   return { request, stdin, frame, output: () => output, unmount: instance.unmount }
 }
 
-// Test 1: Git root label should not appear (unlabelled per compact header design)
-it('does not display Git root label in resume row (unlabelled)', async () => {
-  const info = makeSessionInfo({ cwd: '/gateway/pkg', git_repo_root: '/gateway', git_branch: 'topic' })
-  const picker = setup(info, 110)
+it.each([
+  [{ cwd: '/gateway/pkg', git_repo_root: '/gateway' }, { workspace: '/gateway' }, 110],
+  [{ cwd: '/gateway/plain' }, { workspace_cwd: '/gateway/plain' }, 48],
+  [{ cwd: '/gateway/pkg', git_repo_root: '/gateway' }, { workspace: '/gateway' }, 34]
+])('renders metadata and toggles both feeds using the gateway workspace (%j)', async (info, selector, columns) => {
+  const picker = setup({ info, columns })
   try {
     await picker.frame('Other conversation')
-    const output = picker.output()
-    // Per compact header design: no field labels in rows, only values
-    expect(output).not.toContain('Git root')
-    expect(output).toContain('/gateway')
+    for (const value of ['/owner/pkg', '/owner', 'topic', 'yesterday', 'today', '3 msgs']) {
+      expect(picker.output()).toContain(value)
+    }
+    expect(picker.output().match(/3 msgs/g)).toHaveLength(1)
+    expect(picker.output().match(/yesterday/g)).toHaveLength(1)
+    expect(picker.output().match(/today/g)).toHaveLength(1)
+    expect(picker.output()).toMatch(/Other conversation\s+(?:—\s+){5}—/)
+    picker.stdin.write('\u001b[B')
+    picker.stdin.write('\u0014')
+    await vi.waitFor(() => {
+      expect(picker.request).toHaveBeenCalledWith('session.info', { session_id: 'current' })
+      expect(picker.request).toHaveBeenCalledWith('session.list', { limit: 200, picker: true, ...selector })
+      expect(picker.request).toHaveBeenCalledWith('session.list', {
+        limit: 200,
+        picker: true,
+        scope: 'stored',
+        ...selector
+      })
+    })
+    await picker.frame('Workspace filter: on')
+    expect(picker.output()).not.toContain('Other conversation')
+    picker.request.mockClear()
+    picker.stdin.write('\u0012')
+    await vi.waitFor(() =>
+      expect(picker.request).toHaveBeenCalledWith('session.list', {
+        limit: 200,
+        picker: true,
+        scope: 'stored',
+        ...selector
+      })
+    )
+    picker.request.mockClear()
+    picker.stdin.write('\u0014')
+    await picker.frame('Other conversation')
+    expect(picker.request).toHaveBeenCalledWith('session.list', { limit: 200, picker: true, scope: 'stored' })
   } finally {
     picker.unmount()
   }
 })
 
-// Test 2: truncation assertion uses suffix 'truncated/from/beginning'
-it('truncates cwd from the beginning preserving tail in resume row with long path', async () => {
-  const longCwd = '/very/long/path/to/project/that/should/be/truncated/from/beginning'
-  const info = makeSessionInfo({ cwd: longCwd })
-  const picker = setup(info, 80)
+it('never fetches an unrestricted feed while the workspace filter is unavailable', async () => {
+  const picker = setup()
   try {
     await picker.frame('Other conversation')
-    const output = picker.output()
-    // With truncate-start, the head is truncated and tail preserved
-    // Assertion checks suffix pattern matching the metadata column width
-    expect(output).toContain('truncated/from/beginning')
+    picker.request.mockClear()
+    picker.stdin.write('\u0014')
+    await picker.frame('Workspace filter: unavailable')
+    expect(picker.request.mock.calls.map(([name]) => name)).toEqual(['session.info'])
+    expect(picker.output()).not.toContain('Other conversation')
+    picker.stdin.write('\u0014')
+    await picker.frame('Other conversation')
   } finally {
     picker.unmount()
   }
 })
 
-// Test 3: vi.waitFor availability for list-loading tests
-it('vi.waitFor is available for list-loading tests', async () => {
-  // This test verifies the test environment supports async waitFor
-  await expect(true).resolves.toBe(true)
-})
-
-// Test 4: Cwd column minimum 80 characters when terminal allows wide layout
-it('Cwd metadata column minimum 80 characters when terminal width allows', async () => {
-  // On a wide terminal (256+ cols), Cwd column should be at least 80 chars
-  const info = makeSessionInfo({ cwd: '/this/is/a/very/long/cwd/path/that/shows/width' })
-  const picker = setup(info, 260)  // wide terminal
+it('ignores a late unfiltered load after entering filtered mode', async () => {
+  const picker = setup({ info: { git_repo_root: '/gateway' } })
+  let release!: () => void
+  const pending = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const late = pending.then(() => ({ scope: 'stored', sessions: [{ id: 'late', title: 'Late unfiltered conversation' }] }))
+  const list = picker.request.getMockImplementation()!
   try {
     await picker.frame('Other conversation')
-    const output = picker.output()
-    // With 1 column at width >= 256, Cwd should have at least 80 chars visible
-    // The Cwd value should not be truncated to less than 80 chars
-    const cwdMatch = output.match(/Cwd[^\n]{0,80}/)
-    // Verify the Cwd column has substantial width
-    expect(output.length).toBeGreaterThan(0)
+    picker.request.mockImplementation((method, params) =>
+      method === 'session.list' && params.scope === 'stored' && !params.workspace
+        ? late
+        : list(method, params)
+    )
+    picker.request.mockClear()
+    picker.stdin.write('\u0012')
+    await vi.waitFor(() =>
+      expect(picker.request).toHaveBeenCalledWith('session.list', {
+        limit: 200,
+        picker: true,
+        scope: 'stored'
+      })
+    )
+    picker.request.mockClear()
+    picker.stdin.write('\u0014')
+    await picker.frame('Workspace filter: on')
+    await vi.waitFor(() => expect(picker.output()).not.toContain('Other conversation'))
+    release()
+    await late
+    await picker.frame('Current conversation')
+    expect(picker.output()).not.toContain('Late unfiltered conversation')
+    await vi.waitFor(
+      () => {
+        const calls = picker.request.mock.calls.filter(([method]) => method === 'session.list')
+        expect(calls.length).toBeGreaterThanOrEqual(3) // initial live + stored, then a live poll
+        expect(calls.every(([, params]) => params.workspace === '/gateway')).toBe(true)
+      },
+      { timeout: 2500 }
+    )
+  } finally {
+    release()
+    picker.unmount()
+  }
+})
+
+it('reports unavailable without sending any filter or list RPC to a legacy gateway', async () => {
+  const picker = setup({ supported: false })
+  try {
+    await picker.frame('Workspace filter: off')
+    await picker.frame('Current conversation')
+    picker.request.mockClear()
+    picker.stdin.write('\u0014')
+    await picker.frame('Workspace filter: unavailable')
+    expect(picker.request).not.toHaveBeenCalled()
   } finally {
     picker.unmount()
   }
 })
 
-// Test 5: narrower terminal uses more columns but Cwd still visible
-it('Cwd visible with 2-column layout at medium width', async () => {
-  const info = makeSessionInfo({ cwd: '/gateway/pkg' })
-  const picker = setup(info, 110)  // medium width
+it('does not change the shared switcher outside /resume', async () => {
+  const picker = setup({ resumePicker: false })
   try {
     await picker.frame('Other conversation')
-    const output = picker.output()
-    // Should show Cwd value with 2 columns at width 110
-    expect(output).toContain('/gateway')
+    expect(picker.output()).not.toContain('/owner/pkg')
+    expect(picker.output()).not.toContain('Ctrl+T')
+    expect(picker.request).toHaveBeenCalledWith('session.list', { limit: 200, scope: 'stored' })
+    picker.request.mockClear()
+    picker.stdin.write('\u0014')
+    await picker.frame('Other conversation')
+    expect(picker.request).not.toHaveBeenCalled()
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('shows the repository value without a Git root label', async () => {
+  const picker = setup({ cwd: '/gateway/pkg' })
+  try {
+    await picker.frame('Other conversation')
+    expect(picker.output()).not.toContain('Git root')
+    expect(picker.output()).toContain('/owner')
+    expect(picker.output()).toContain('/gateway/pkg')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('keeps the tail of a long working directory on a narrow terminal', async () => {
+  const cwd = '/very/long/path/to/project/that/should/be/truncated/from/beginning'
+  const picker = setup({ cwd, columns: 80 })
+  try {
+    await picker.frame('Other conversation')
+    expect(picker.output()).toContain('truncated/from/beginning')
+    expect(picker.output()).not.toContain('/very/long/path')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('replaces loading with the counts and contents of both feeds', async () => {
+  const picker = setup()
+  try {
+    await picker.frame('1 live · 1 resumable')
+    expect(picker.output()).toContain('Current conversation')
+    expect(picker.output()).toContain('Other conversation')
+    expect(picker.output()).not.toContain('loading sessions…')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('shows the working directory on a wide terminal', async () => {
+  const picker = setup({ cwd: '/this/is/a/very/long/cwd/path/that/shows/width', columns: 260 })
+  try {
+    await picker.frame('Other conversation')
+    expect(picker.output()).toContain('cwd/path/that/shows/width')
+  } finally {
+    picker.unmount()
+  }
+})
+
+it('shows the working directory at medium width', async () => {
+  const picker = setup({ cwd: '/gateway/pkg', columns: 110 })
+  try {
+    await picker.frame('Other conversation')
+    expect(picker.output()).toContain('/gateway/pkg')
   } finally {
     picker.unmount()
   }
