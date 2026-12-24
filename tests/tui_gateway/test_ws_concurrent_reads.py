@@ -100,11 +100,13 @@ def lanes(monkeypatch):
     return built
 
 
-async def serial_lane_holds(lanes, head, queued):
-    """Checkpoint: the serial lane is inside *head*'s handler with *queued* frames still waiting
-    behind it, i.e. the dispatcher has not taken them."""
+async def serial_lane_holds(lanes, log, head, *behind):
+    """Checkpoint: the serial lane is inside *head*'s handler while every frame behind it (*behind*,
+    request ids) has not started — the dispatcher holds them on the in-flight serial task. Queue
+    depth is not asserted: the head dispatches as its own task, so the dispatcher has already taken
+    the next frames off the queue to park them on it."""
     return await settle(lambda: bool(lanes) and (lanes[0].active_serial_req or (None,))[0] == head
-                        and lanes[0].pending.qsize() == queued)
+                        and all(f"start:{req_id}" not in log for req_id in behind))
 
 
 def rpc(req_id, method="session.context_breakdown", **params):
@@ -256,7 +258,7 @@ async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig, lanes
     sock.inbound.put_nowait(rpc("read", "session.control.read"))
     sock.inbound.put_nowait(rpc("pause", "command.dispatch"))
     try:
-        assert await serial_lane_holds(lanes, "read", queued=1), log
+        assert await serial_lane_holds(lanes, log, "read", "pause"), log
     finally:
         release.set()
     assert await settle(lambda: "done:pause" in log), log
@@ -279,7 +281,7 @@ async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, lanes, reque
     sock.inbound.put_nowait(rpc("read", "commands.catalog", session_id="cold"))
     sock.inbound.put_nowait(rpc("write", "session.mutate"))
     try:
-        assert await serial_lane_holds(lanes, "read", queued=1), log
+        assert await serial_lane_holds(lanes, log, "read", "write"), log
     finally:
         release.set()
     assert await settle(lambda: "done:write" in log), log
@@ -311,10 +313,33 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
     for frame in (rpc("write", "session.mutate"), rpc("read", "commands.catalog"), rpc("submit", "prompt.submit")):
         sock.inbound.put_nowait(frame)
     try:
-        assert await serial_lane_holds(lanes, "write", queued=2), log
+        assert await serial_lane_holds(lanes, log, "write", "read", "submit"), log
     finally:
         release.set()
     assert await settle(lambda: "done:submit" in log and "done:read" in log), log
     assert log.index("done:write") < log.index("start:read") and log.index("done:write") < log.index("start:submit")
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_an_owner_read_joins_the_in_flight_serial_write(rig, owner, lanes):
+    """While the serial lane's dispatch is in flight, an owner read (a sessionless
+    ``commands.catalog``) may not start beside it: the in-flight task may be the very write this
+    read must observe (read-after-write), so it joins the serial lane behind it. A read that runs
+    beside the lane on every socket (``session.transcript``) still starts while the write runs."""
+    sock, gates, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("write", "session.mutate"), rpc("catalog", "commands.catalog"),
+                  rpc("read", "session.transcript")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await serial_lane_holds(lanes, log, "write", "catalog"), log
+        assert await settle(lambda: "start:read" in log), log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:catalog" in log), log
+    assert log.index("done:write") < log.index("start:catalog")
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
