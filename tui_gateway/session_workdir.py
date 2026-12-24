@@ -6,6 +6,7 @@ install time (method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import contextlib
+import threading
 from typing import Any
 
 from tui_gateway import git_probe
@@ -978,6 +979,98 @@ def _workdir_valid_generation(generation) -> bool:
     return not isinstance(generation, bool) and isinstance(generation, int) and generation >= 1
 
 
+_LIST_GIT_SLOT = threading.BoundedSemaphore(1)
+_LIST_GIT_MISSES: dict[tuple[str, str], float] = {}
+
+
+def _enrich_listed_git_meta(persistence, rows: list[dict]) -> None:
+    """One small batch in flight, not a thread or a synchronous store read per picker row."""
+    if not _LIST_GIT_SLOT.acquire(blocking=False):
+        return
+    scheduled = False
+    try:
+        if persistence.read_only:  # Browsing another profile never acquires its writer.
+            return
+        home = str(persistence.scope.profile_dir)
+        now = time.monotonic()
+        for key, until in list(_LIST_GIT_MISSES.items()):
+            if until <= now:
+                del _LIST_GIT_MISSES[key]
+        batch = {}
+        remaining = 4
+        for row in rows:
+            cwd = row.get("cwd")
+            if not cwd or row.get("git_branch") or row.get("git_repo_root"):
+                continue
+            if (home, cwd) in _LIST_GIT_MISSES:
+                continue
+            batch.setdefault(cwd, {})[row["id"]] = None
+            remaining -= 1
+            if not remaining:
+                break
+        if batch:
+            _schedule_git_probes({"profile_home": home}, batch, listing=True)
+            scheduled = True
+    except Exception:
+        logger.debug("failed to schedule session.list Git metadata", exc_info=True)
+    finally:
+        if not scheduled:
+            _LIST_GIT_SLOT.release()
+
+
+def _listed_git_generation(persistence, key, cwd):
+    """Compact listings omit the generation. Never adopt a stale picker cwd."""
+    row = persistence.sessions.get(key)
+    if not row or row.cwd != cwd or row.git_branch or row.git_repo_root:
+        return None
+    return row.git_metadata_generation
+
+
+def _probe_workspace_git_meta(persistence, cwd, generations, *, listing_home=None) -> None:
+    if listing_home:
+        if not _resumable_stored_cwd(cwd, listing_home):
+            return
+        generations = {key: _listed_git_generation(persistence, key, cwd) for key in generations}
+        if all(value is None for value in generations.values()):
+            return
+    branch, root = git_probe.branch(cwd), git_probe.common_repo_root(cwd)
+    if not (branch or root):
+        if listing_home:
+            # Debounce rapid refreshes only. Never cache a branch across RPCs.
+            if len(_LIST_GIT_MISSES) >= 64:
+                _LIST_GIT_MISSES.pop(next(iter(_LIST_GIT_MISSES)))
+            _LIST_GIT_MISSES[listing_home, cwd] = time.monotonic() + 5
+        return
+    for key, generation in generations.items():
+        # SQLite only accepts positive generations. Claim unversioned rows only after a
+        # successful probe, provided no cwd change (including A -> B -> A) intervened.
+        if generation == 0 and _listed_git_generation(persistence, key, cwd) == 0:
+            generation = persistence.sessions.update_cwd(key, cwd)
+        if _workdir_valid_generation(generation):
+            persistence.sessions.publish_git_metadata(key, cwd, generation, branch, root)
+
+
+def _schedule_git_probes(db_session: dict, batch: dict[str, dict[str, int | None]], *, listing: bool = False) -> None:
+    from agent.memory_provider import spawn_context_thread
+
+    def _run() -> None:
+        try:
+            with (_session_profile_runtime_scope(db_session, hydrate_secrets=False),
+                  _session_db(db_session) as db, _persistence_for(db) as persistence):
+                if persistence is None:
+                    return
+                for cwd, generations in batch.items():
+                    _probe_workspace_git_meta(persistence, cwd, generations,
+                                              listing_home=db_session["profile_home"] if listing else None)
+        except Exception:
+            logger.debug("failed to persist session git metadata", exc_info=True)
+        finally:
+            if listing:
+                _LIST_GIT_SLOT.release()
+
+    spawn_context_thread(_run, name="git-meta").start()
+
+
 def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
     """Resolve + persist a session's git branch / repo root on a daemon thread: inline ``git`` probes on the
     session-init / cwd-set path would stall startup on a slow or unreachable ``cwd``. Persists via the same
@@ -987,19 +1080,7 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
         return
     # Snapshot routing fields; the live session dict may be gone when the thread runs.
     db_session = {"session_key": session_key, "profile_home": session.get("profile_home")}
-
-    def _run() -> None:
-        try:
-            branch, root = git_probe.branch(cwd), git_probe.common_repo_root(cwd)
-            if not (branch or root):
-                return
-            with _session_db(db_session) as db, _persistence_for(db) as persistence:
-                if persistence is not None:
-                    persistence.sessions.publish_git_metadata(session_key, cwd, generation, branch, root)
-        except Exception:
-            logger.debug("failed to persist session git metadata", exc_info=True)
-
-    threading.Thread(target=_run, name="git-meta", daemon=True).start()
+    _schedule_git_probes(db_session, {cwd: {session_key: generation}})
 
 
 def _persist_session_cwd_and_schedule_git_meta(session: dict, cwd: str, *, db=None) -> int | None:
