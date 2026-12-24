@@ -3775,6 +3775,10 @@ export interface SessionListRow {
   preview?: string
   started_at?: number
   message_count?: number
+  cwd?: string | null
+  git_repo_root?: string | null
+  git_branch?: string | null
+  last_activity_at?: number | null
   live_message_count?: number | null
   source?: string
   _lineage_root_id?: string | null
