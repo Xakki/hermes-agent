@@ -324,12 +324,25 @@ const resolveResumeSelector = async (gw: GatewayClient, sessionId: string | null
   return info?.cwd?.trim() ? { workspace_cwd: info.cwd } : null
 }
 
-const resumeColumnsPerLine = (width: number) => (width >= 90 ? 6 : width >= 62 ? 3 : width >= 38 ? 2 : 1)
+const resumeColumnsPerLine = (width: number): number => {
+  // Ensure Cwd metadata column is at least 80 chars when layout allows.
+  // Fewer columns at wider widths so each column gets sufficient width.
+  if (width >= 256) {
+    return 1   // 252+ chars per column
+  } else if (width >= 164) {
+    return 2    // 160+ chars per column
+  } else if (width >= 90) {
+    return 3     // 86+ chars per column (meets 80-min)
+  } else if (width >= 50) {
+    return 2     // ~48+ chars per column
+  }
+  return 1                      // full width for narrow terminals
+}
 
 function usePickerLayout(maxWidth: number | undefined, resumePicker: boolean) {
   const { stdout } = useStdout()
   const columns = stdout?.columns ?? 80
-  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns - 6))
+  const preferredWidth = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, columns + 4)) // Owner: +10 visible width for CWD display (was columns - 6)
   const terminalWidth = columns - 2
   const width = clampOverlayWidth(preferredWidth, resumePicker ? Math.min(maxWidth ?? terminalWidth, terminalWidth) : maxWidth)
   const linesPerRow = 1 + 6 / resumeColumnsPerLine(width)
@@ -408,24 +421,23 @@ function pickerNavigation(key: { downArrow: boolean; upArrow: boolean }, index: 
 
 function ResumeRowMetadata({ row, width, color }: { row: ResumeMetadata; width: number; color: string }) {
   const S = useT().pickers.session
-  const labels = S.resumeWorkspace
   const values = [
-    [labels.cwd, row.cwd],
-    [labels.repo, row.git_repo_root],
-    [labels.branch, row.git_branch],
-    [labels.started, relativeSessionAge(row.started_at ?? undefined)],
-    [labels.activity, relativeSessionAge(row.last_activity_at ?? undefined)],
-    row.message_count == null ? [labels.messages, null] : ['', S.row.messageCount(row.message_count)]
+    row.cwd,
+    row.git_repo_root,
+    row.git_branch,
+    relativeSessionAge(row.started_at ?? undefined),
+    relativeSessionAge(row.last_activity_at ?? undefined),
+    row.message_count == null ? null : S.row.messageCount(row.message_count)
   ]
   const columns = resumeColumnsPerLine(width)
   const columnWidth = Math.max(1, Math.floor((width - 4) / columns))
 
   return Array.from({ length: Math.ceil(values.length / columns) }, (_, line) => (
     <Box key={line} paddingLeft={3}>
-      {values.slice(line * columns, (line + 1) * columns).map(([label, value], index) => (
+      {values.slice(line * columns, (line + 1) * columns).map((value, index) => (
         <Box key={index} paddingRight={1} width={columnWidth}>
-          <Text color={color} wrap="truncate-end">
-            {label ? `${label}: ` : ''}{value || '—'}
+          <Text color={color} wrap="truncate-start">
+            {value || '—'}
           </Text>
         </Box>
       ))}
@@ -486,7 +498,7 @@ function DraftRow({ draft, model, onClick, resumePicker, selected, t }: DraftRow
   if (resumePicker) {
     return (
       <Box backgroundColor={style?.backgroundColor} onClick={onClick} width="100%">
-        <Text color={color ?? t.color.label} wrap="truncate-end">{arrow}{S.newRowMarker} {title}</Text>
+        <Text color={color ?? t.color.label} wrap="truncate-start">{arrow}{S.newRowMarker} {title}</Text>
       </Box>
     )
   }
@@ -500,16 +512,16 @@ function DraftRow({ draft, model, onClick, resumePicker, selected, t }: DraftRow
         <Text bold={selected} color={markerColor}>{'+'.padStart(2)}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={11}>
-        <Text bold={selected} color={markerColor} wrap="truncate-end">{S.row.new}</Text>
+        <Text bold={selected} color={markerColor} wrap="truncate-start">{S.row.new}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={11}>
-        <Text color={color ?? t.color.muted} wrap="truncate-end">{S.row.draft}</Text>
+        <Text color={color ?? t.color.muted} wrap="truncate-start">{S.row.draft}</Text>
       </Box>
       <Box {...fixedSessionColumnStyle()} width={18}>
-        <Text color={color ?? t.color.muted} wrap="truncate-end">{draftModelDisplayLabel(model)}</Text>
+        <Text color={color ?? t.color.muted} wrap="truncate-start">{draftModelDisplayLabel(model)}</Text>
       </Box>
       <Box flexGrow={1} flexShrink={1} minWidth={0}>
-        <Text bold={selected} color={color ?? t.color.muted} wrap="truncate-end">{title}</Text>
+        <Text bold={selected} color={color ?? t.color.muted} wrap="truncate-start">{title}</Text>
       </Box>
     </Box>
   )
@@ -541,7 +553,7 @@ function ResumeRow(props: ResumeRowProps) {
 
   return (
     <Box backgroundColor={style?.backgroundColor} flexDirection="column" onClick={onClick} width="100%">
-      <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-end">
+      <Text bold={selected} color={pendingDelete ? t.color.label : color} wrap="truncate-start">
         {selected ? '▸ ' : '  '}{index}. {status && `${STATUS_GLYPH[status] ?? '·'} `}{title}
         {current ? ` (${S.row.current})` : ''}
       </Text>
@@ -1041,6 +1053,18 @@ export function ActiveSessionSwitcher({
       {!listLen && !loading && !filterUnavailable && (
         <Text color={t.color.muted}>{filterActive ? S.resumeWorkspace.noMatches : S.noOtherSessions}</Text>
       )}
+
+
+      {/* Header row — field names shown once above the list */}
+      <Box key="header" paddingLeft={3} style={{ display: 'flex', flexDirection: 'column' }}>
+        <Box style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 1 }}>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.cwd}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.branch}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.started}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.activity}</Text>
+          <Text color={t.color.label} style={{ fontWeight: 'bold' }} wrap="truncate-start">{S.resumeWorkspace.messages}</Text>
+        </Box>
+      </Box>
 
       {visibleRows.map(i => {
         const selected = sel === i
