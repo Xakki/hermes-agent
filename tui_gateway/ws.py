@@ -548,7 +548,8 @@ class _WSDispatchLanes:
     """One connection's dispatch lanes and their teardown.
 
     * serial lane: ``pending`` drained by ``dispatcher`` in arrival order, the head dispatching as
-      ``serial_task`` so reads behind a long handler still start (the next serial frame joins it);
+      ``serial_task`` so reads behind a long handler still start (the next serial frame joins it,
+      owner reads included — only the every-socket reads start beside an in-flight dispatch);
     * control lane (``_WS_CONTROL_METHODS``): ``control_pending`` drained by ``control_dispatcher``, so a
       Stop / correction never waits on the serial lane's in-flight handler;
     * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
@@ -759,13 +760,17 @@ class _WSDispatchLanes:
     def _runs_beside(self, req: Any, method: Any) -> bool:
         """At the queue head: an owner projection runs beside the lane only for a session already live
         on this authority (or none): a cold one's first dispatch commits its compression catch-up
-        (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start."""
+        (``adopt_before_restore``), which stays in order. Nothing waits for a profile's start. While a
+        serial dispatch is in flight only the every-socket reads may start beside it: an owner read
+        joins the serial lane behind it, since the in-flight task may be the write it must observe."""
         connection = self.authority_connection
         if connection is not None and connection.awaits_profile_start(req, self.held) is not None:
             return False
         params = self._params(req)
         if self._any_socket_read(method, params):
             return True
+        if self.serial_task is not None and not self.serial_task.done():
+            return False  # read-after-write: the in-flight dispatch may be committing state
         sid = params.get("session_id")  # an owner read: only admitted with an authority
         if not sid:
             return True
@@ -795,7 +800,9 @@ class _WSDispatchLanes:
         The head request dispatches as its own task (``serial_task``) so this loop keeps serving
         the queue while it runs: a concurrent read behind a long serial handler (a ``session.mutate``
         compress) starts instead of waiting for it. The next serial frame joins the in-flight task
-        first, so the serial lane stays in arrival order."""
+        first, so the serial lane stays in arrival order — and so does an owner read: while a
+        dispatch is in flight only the every-socket reads start beside it, an owner read joins the
+        lane behind it (read-after-write)."""
         while (req := await self._next_request()) is not self.stop:
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method):
