@@ -1002,6 +1002,33 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
     threading.Thread(target=_run, name="git-meta", daemon=True).start()
 
 
+def _enrich_session_git_meta(row: dict, tip_row: dict) -> None:
+    """Ensure git_branch is populated when available: trigger lazy enrichment if the tip row lacks
+    git metadata (rows persisted before the enrichment probe ran, or first resume before the daemon
+    thread completes). Uses the same hydration path as _hydrate_session_cwd so the git probe runs
+    and persists the fields for future renders. Best-effort: failures stay debug-logged."""
+    if tip_row.get("git_branch") or tip_row.get("git_repo_root"):
+        return
+    from tui_gateway.server import _get_db, _persistence_for, _resumable_stored_cwd
+    db = _get_db()
+    if db is None:
+        return
+    try:
+        with _persistence_for(db) as persistence_inner:
+            row_db = persistence_inner.sessions.get(row["id"]) if persistence_inner is not None else None
+            if row_db and _resumable_stored_cwd(row_db.cwd, row.get("profile_home")):
+                # Claim a generation and schedule the git probe; the daemon thread will persist
+                # the fields, and this summary will pick them up on next call.
+                generation = persistence_inner.sessions.update_cwd(row["id"], row_db.cwd)
+                if generation and _workdir_valid_generation(generation):
+                    _persist_session_git_meta({
+                        "session_key": row["id"],
+                        "profile_home": row_db.profile_home,
+                    }, row_db.cwd, generation)
+    except Exception:
+        logger.debug("failed to enrich git branch in _session_row_summary", exc_info=True)
+
+
 def _persist_session_cwd_and_schedule_git_meta(session: dict, cwd: str, *, db=None) -> int | None:
     """Claim a DB-backed probe generation, then start Git enrichment."""
     try:
