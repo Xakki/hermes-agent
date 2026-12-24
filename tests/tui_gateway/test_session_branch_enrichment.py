@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import types
 
-from tui_gateway import server
-from tests.fixtures.storage_read import session_row
+from persistence_assembly import open_persistence, profile_scope
+
 from tests.fixtures.storage_seed import seed_session
+
+from tui_gateway import server
 
 
 class _ImmediateThread:
@@ -20,35 +22,19 @@ class _ImmediateThread:
         self._target()
 
 
-def _make_persistence_with_row(db, key, cwd, git_branch=None, git_repo_root=None):
-    """Seed a session row with specified git metadata."""
-    from persistence.conversation.sessions import SessionRecord
-    row = SessionRecord(
-        id=key,
-        title="Test session",
-        cwd=cwd,
-        git_branch=git_branch,
-        git_repo_root=git_repo_root,
-        source="desktop",
-    )
-    db.session_add(row)
-    return row
-
-
 def test_session_row_summary_enriches_missing_git_branch(monkeypatch, tmp_path):
-    """_session_row_summary triggers git probe when tip_row lacks git_branch/git_repo_root.
+    """_session_row_summary triggers lazy git probe enrichment when tip_row lacks git_branch/git_repo_root.
 
     This ensures that rows persisted before the enrichment probe ran, or rows on first
     resume before the daemon thread completes, still get their git fields populated
     for the session list UI.
     """
-    db = open_persistence(tmp_path)
-    seed_session(db, "test-branch-session", "desktop", model="test-model", cwd=str(tmp_path / "myrepo"))
+    db = open_persistence(profile_scope(home=tmp_path))
+    # Use seed_session to create a row with cwd set (no git_branch, no git_repo_root)
+    seed_session(db, "test-branch-session", "desktop", model="test-model",
+                 cwd=str(tmp_path / "myrepo"))
     repo = tmp_path / "myrepo"
     repo.mkdir()
-
-    # Seed without git_branch so enrichment must occur
-    _make_persistence_with_row(db, "test-branch-session", str(repo), git_branch=None, git_repo_root=None)
 
     # Monkeypatch Thread to immediate execution
     monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
@@ -73,9 +59,11 @@ def test_session_row_summary_enriches_missing_git_branch(monkeypatch, tmp_path):
         "profile_home": str(tmp_path),
     }
 
-    # Call _session_row_summary (this is the function under test)
+    # Call _session_row_summary with REAL persistence (not None) so the enrichment
+    # code path can claim a generation and schedule the git probe via
+    # _persist_session_git_meta.  With persistence=None the enrichment was a no-op.
     from tui_gateway.methods_session import _session_row_summary
-    result = _session_row_summary(row, tip_row=tip_row, persistence=None)
+    result = _session_row_summary(row, tip_row=tip_row, persistence=db)
 
     # The function should have triggered enrichment and the result should now have git_branch
     assert result["git_branch"] == "feature/session-branch", (
@@ -84,8 +72,6 @@ def test_session_row_summary_enriches_missing_git_branch(monkeypatch, tmp_path):
     assert result["git_repo_root"] == str(repo), (
         f"Expected git_repo_root to be populated, got: {result['git_repo_root']!r}"
     )
-
-    db.close()
 
 
 def test_session_row_summary_keeps_existing_git_branch(monkeypatch):
