@@ -176,6 +176,7 @@ it.each(['lost reply', 'missing runtime', 'other 4001', 'foreign', 'stale', 'swi
         composer: {
           appendPaste: vi.fn(), appendText: vi.fn(), attachClipboardImage: vi.fn(), attachImagePath: vi.fn(), attachImagePaths: vi.fn(),
           enqueue: submit, hasSelection: false, openEditor: vi.fn(), queueRef: { current: [] }, setInput: vi.fn(),
+          submitAfterPaste: submit,
           selection: { captureScrolledRows: vi.fn(), clearSelection: vi.fn(), copySelection: vi.fn(), copySelectionNoClear: vi.fn(),
             getState: vi.fn(), shiftAnchor: vi.fn(), shiftSelection: vi.fn(), version: vi.fn() }
         },
