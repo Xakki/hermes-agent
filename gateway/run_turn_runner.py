@@ -1663,15 +1663,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         combined_ephemeral = self._combined_ephemeral_prompt()
         if policy and policy.skills_prompt:
             combined_ephemeral = "\n\n".join(p for p in (combined_ephemeral, policy.skills_prompt) if p)
-        if policy:
-            # Rotated .env keys reach this turn's config reads (side tasks read config.yaml), as on the
-            # messaging path, where _current_max_iterations() does the same reload; the turn budget
-            # stays the session's own. A bypass session never reads the profile.
-            if not policy.ignore_user_config:
-                _reload_runtime_env_preserving_config_authority()
-            max_iterations = policy.max_turns
-        else:
-            max_iterations = _current_max_iterations()
+        # Pick up rotated .env keys without changing the session budget. Bypass sessions never read the profile.
+        if policy and not policy.ignore_user_config:
+            _reload_runtime_env_preserving_config_authority()
+        max_iterations = policy.max_turns if policy else _current_max_iterations()
         from gateway.hosted_room_execution_policy import current_room_execution_policy
         room = current_room_execution_policy()
         if room is not None:
