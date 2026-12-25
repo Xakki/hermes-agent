@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
 
@@ -101,6 +102,39 @@ def test_list_respects_profile_and_inflight_cwd_generation(store, probes, tmp_pa
     assert _list()[0].get("git_branch") == "current"
     assert probes == [cwd]
     assert store.sessions.get("same").git_metadata_generation == generation + 1
+
+
+@pytest.mark.parametrize("move_back", [False, True])
+def test_list_preserves_writer_at_first_git_write(store, probes, tmp_path, monkeypatch, move_back):
+    cwd, new = str(tmp_path / "old"), str(tmp_path / "new")
+    seed_session(store, "race", "cli", cwd=cwd)
+    seed_messages(store, "race", {"role": "user", "content": "hello"})
+    assert store.sessions.get("race").git_metadata_generation == 0
+    holder = raw_holder(store)
+    execute_write = holder._execute_write
+    completed = []
+
+    def interleave(*args, **kwargs):
+        if not probes:
+            return execute_write(*args, **kwargs)
+        # After the worker's last read, just before its BEGIN IMMEDIATE.
+        monkeypatch.setattr(holder, "_execute_write", execute_write)
+        generation = store.sessions.update_cwd("race", new, "current", new)
+        if move_back:
+            generation = store.sessions.update_cwd("race", cwd, "current", cwd)
+        result = execute_write(*args, **kwargs)
+        completed.append(generation)
+        return result
+
+    monkeypatch.setattr(holder, "_execute_write", interleave)
+    assert _list()[0]["cwd"] == cwd
+    assert probes == [cwd]
+    assert completed == [2 if move_back else 1]
+    with open_persistence_reader(store.scope.profile_dir) as reader:
+        row = reader.sessions.get("race")
+    expected = cwd if move_back else new
+    assert (row.cwd, row.git_metadata_generation, row.git_branch, row.git_repo_root) == (
+        expected, completed[0], "current", expected)
 
 
 def test_list_does_not_reprobe_or_rewrite_non_repo_rows(store, probes, tmp_path, monkeypatch):
