@@ -57,11 +57,11 @@ class ApiRequestHooksMixin:
         api_key = getattr(self, "api_key", None)
         if pool is None or not api_key or not isinstance(entry_id, str) or not re.fullmatch(r"[0-9a-f]{6}", entry_id):
             return {}
-        try:
+        with suppress(Exception):
             if pool.entry_id_for_api_key(api_key) == entry_id:
                 return {"credential_id": entry_id}
-        except Exception:
-            logger.debug("Request credential lookup failed")
+            return {}
+        logger.debug("Request credential lookup failed")
         return {}
 
     def _usage_summary_for_api_request_hook(self, response: Any) -> Optional[dict[str, Any]]:
@@ -108,13 +108,12 @@ class ApiRequestHooksMixin:
     @staticmethod
     def _redact_hook_value(value: str) -> str:
         """Scrub recognizable credential values before a hook sees request options."""
-        try:
+        with suppress(Exception):
             from agent.redact import redact_sensitive_text
             safe = redact_sensitive_text(value, force=True, redact_url_credentials=True)
             return _AUTH_SCHEME_VALUE_RE.sub(r"\1 <redacted>", safe)
-        except Exception:
-            logger.debug("Request hook redaction failed")
-            return "<redaction failed>"
+        logger.debug("Request hook redaction failed")
+        return "<redaction failed>"
 
     @classmethod
     def _hook_jsonable(
