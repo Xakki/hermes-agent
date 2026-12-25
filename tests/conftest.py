@@ -911,8 +911,10 @@ def _reset_hosted_room_task_progress():
     generation-1 writes dropped as stale (``task_progress(...) == {}``).
     """
     yield
-    mod = sys.modules.get("tui_gateway.hosted_room_member_activity")
-    if mod is not None:
+    name = "tui_gateway.hosted_room_member_activity"
+    if sys.modules.get(name) is not None:
+        # The change watcher can be mid-import. Wait for it without loading the module in unrelated tests.
+        mod = importlib.import_module(name)
         with mod._progress_lock:
             mod._progress.clear()
 
