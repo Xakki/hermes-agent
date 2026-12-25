@@ -800,13 +800,14 @@ export function ActiveSessionSwitcher({
       void load()
     }
 
+    const request = requestRef.current
     const timer = setInterval(() => void load(true, false), 1500)
 
     return () => {
       clearTimeout(toggleTimer)
       clearInterval(timer)
-      requestRef.current.seq++
-      requestRef.current.busy = false
+      request.seq++
+      request.busy = false
     }
   }, [load, scopeEpoch])
 
