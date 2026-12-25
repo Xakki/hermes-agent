@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import NoReturn
 from hermes_cli import _early_recovery as _early_recovery_mod
 from hermes_cli._startup_fast import project_root_str
+from hermes_platform.resolver.git import resolve_usable_git
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("hermes_cli.main")
@@ -366,6 +367,29 @@ def _resolve_update_branch(args) -> str:
     return (getattr(args, "branch", None) or "main").strip() or "main"
 
 
+def _check_selected_source_update(args) -> bool:
+    """Bind the same source selection for check and apply, without changing channel records."""
+    channel = getattr(args, "channel", None)
+    if getattr(args, "branch", None) is None and channel is None:
+        try:
+            args.branch = _configured_source_update_branch()
+        except ValueError as exc:
+            print(f"✗ {exc} No update was applied.")
+            sys.exit(2)
+
+    if not getattr(args, "check", False):
+        return False
+
+    from hermes_cli.update_cmd import _cmd_update_check
+
+    _cmd_update_check(
+        branch=_resolve_update_branch(args),
+        branch_explicit=bool(getattr(args, "branch", None)),
+        **({"channel": channel} if channel else {}),
+    )
+    return True
+
+
 def _configured_source_update_branch() -> str | None:
     """Read the active profile's optional literal source branch, not its release channel."""
     from hermes_cli.config import load_config_readonly
@@ -382,34 +406,15 @@ def _configured_source_update_branch() -> str | None:
         return branch or None
     if branch.startswith("-") or branch == "HEAD" or "\0" in branch:
         raise ValueError(invalid)
+    git = resolve_usable_git()
+    if git is None:
+        raise ValueError("Could not validate updates.branch with Git.")
     try:
         # A full ref checks the literal name without interpreting Git's @{-1} shorthand.
-        result = subprocess.run(["git", "check-ref-format", f"refs/heads/{branch}"],
+        result = subprocess.run([git, "check-ref-format", f"refs/heads/{branch}"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("Could not validate updates.branch with Git.") from exc
     if result.returncode:
         raise ValueError(invalid)
     return branch
-
-
-def _handle_source_update_check(args, resolve_branch) -> bool:
-    """Select the profile's default source branch without writing the install's channel."""
-    if getattr(args, "branch", None) is None and getattr(args, "channel", None) is None:
-        try:
-            args.branch = _configured_source_update_branch()
-        except ValueError as exc:
-            print(f"✗ {exc} No update was applied.")
-            sys.exit(2)
-    if not getattr(args, "check", False):
-        return False
-
-    branch = resolve_branch(args)
-    from hermes_cli.update_cmd import _cmd_update_check
-
-    _cmd_update_check(
-        branch=branch,
-        branch_explicit=bool(getattr(args, "branch", None)),
-        **({"channel": args.channel} if getattr(args, "channel", None) else {}),
-    )
-    return True
