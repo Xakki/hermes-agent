@@ -641,6 +641,24 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             return update_session_cwd(holder, session_id, cwd, git_branch, git_repo_root, replace_git_meta=replace_git_meta)
 
+    def initialize_git_metadata(
+        self, session_id: SessionId, cwd: str, git_branch: Optional[str], git_repo_root: Optional[str],
+    ) -> bool:
+        branch = (git_branch or "").strip() or None
+        root = (git_repo_root or "").strip() or None
+        if not session_id or not cwd or not (branch or root):
+            return False
+        holder = self._store.holder()
+        owner = _own_profile_name(holder)
+        with refusals(holder, session_id):
+            return holder._write_rowcount(
+                "UPDATE sessions SET git_branch = ?, git_repo_root = ?, git_metadata_generation = 1 "
+                "WHERE id = ? AND cwd = ? AND git_metadata_generation = 0 "
+                "AND (profile_name IS NULL OR profile_name = ?) "
+                "AND COALESCE(git_branch, '') = '' AND COALESCE(git_repo_root, '') = ''",
+                (branch, root, session_id, cwd, owner),
+            ) == 1
+
     def publish_git_metadata(
         self,
         session_id: SessionId,
