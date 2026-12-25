@@ -6,6 +6,7 @@ import pytest
 from hermes_cli.main import _resolve_last_session
 from hermes_cli.main_tui_launch import _print_tui_exit_summary
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+from storage_user_copy import unsaved_exit_notice
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
@@ -38,3 +39,28 @@ def test_exit_never_borrows_another_terminals_session(tmp_path, monkeypatch, cap
         assert other[:22] not in out and 'Other terminal' not in out
     else:
         assert out == ''
+
+
+@pytest.mark.parametrize('unsaved', [None, 'disk'])
+def test_switch_supersedes_explicit_resume_on_exit(tmp_path, monkeypatch, capsys, unsaved):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        for sid in ('original', 'switched'):
+            seed_session(store, sid, 'tui', title=f'{sid} chat')
+            seed_messages(store, sid, {'role': 'user', 'content': 'hello'})
+    active = tmp_path / 'active.json'
+    marker = {'session_id': 'switched'}
+    if unsaved:
+        marker['unsaved'] = unsaved
+    active.write_text(json.dumps(marker), encoding='utf-8')
+
+    _print_tui_exit_summary('original', str(active))
+    out = capsys.readouterr().out
+    assert 'Session:        switched' in out and 'Title:          switched chat' in out
+    assert 'original' not in out
+    if unsaved:
+        assert unsaved_exit_notice(unsaved) in out
+        assert '--resume' not in out and 'hermes --tui -c' not in out
+    else:
+        assert 'hermes --tui --resume switched' in out
+        assert 'hermes --tui -c "switched chat"' in out
