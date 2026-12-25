@@ -276,6 +276,7 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
 
     @staticmethod
