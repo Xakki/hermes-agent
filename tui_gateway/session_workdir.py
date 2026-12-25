@@ -1042,11 +1042,10 @@ def _probe_workspace_git_meta(persistence, cwd, generations, *, listing_home=Non
             _LIST_GIT_MISSES[listing_home, cwd] = time.monotonic() + 5
         return
     for key, generation in generations.items():
-        # SQLite only accepts positive generations. Claim unversioned rows only after a
-        # successful probe, provided no cwd change (including A -> B -> A) intervened.
-        if generation == 0 and _listed_git_generation(persistence, key, cwd) == 0:
-            generation = persistence.sessions.update_cwd(key, cwd)
-        if _workdir_valid_generation(generation):
+        # A listing observes a workspace, never authorizes a move after the probe.
+        if listing_home and generation == 0:
+            persistence.sessions.initialize_git_metadata(key, cwd, branch, root)
+        elif _workdir_valid_generation(generation):
             persistence.sessions.publish_git_metadata(key, cwd, generation, branch, root)
 
 

@@ -365,7 +365,7 @@ class SessionLifecycleStatus(Enum):
 
 @dataclass(frozen=True, slots=True)
 class NewSession:
-    """Creation command. ``lineage_kind`` writes its fork marker naming ``parent_session_id``; ``origin`` is the stored ``origin_json``; ``profile_name`` stamps the owner (``None`` stamps the store's own profile). There is no ``git_branch``: a row gets one only by inheriting its parent's, or later through ``update_cwd`` / ``publish_git_metadata``."""
+    """Creation command. ``lineage_kind`` writes its fork marker naming ``parent_session_id``; ``origin`` is the stored ``origin_json``; ``profile_name`` stamps the owner (``None`` stamps the store's own profile). There is no ``git_branch``: a row gets one only by inheriting its parent's, or later through ``update_cwd``, ``initialize_git_metadata`` or ``publish_git_metadata``."""
 
     session_id: SessionId
     source: str
@@ -1073,6 +1073,13 @@ class SessionRepository(Protocol):
         replace_git_meta: bool = False,
     ) -> Optional[int]:
         """Set the cwd and claim the next git metadata generation, returned. A new cwd or ``replace_git_meta`` replaces both git fields; the same cwd keeps a stored value unless a new one is given. ``None`` for an empty id or cwd or a missing row."""
+        ...
+
+    def initialize_git_metadata(
+        self, session_id: SessionId, cwd: str, git_branch: Optional[str], git_repo_root: Optional[str],
+    ) -> bool:
+        """Publish a nonempty probe and claim generation one atomically, only for an owned row
+        still at the observed cwd with generation zero and both Git fields empty. Never move the cwd."""
         ...
 
     def publish_git_metadata(

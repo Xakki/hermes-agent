@@ -670,6 +670,29 @@ def test_set_title_applies_the_contract_sanitizer(backend, scope_a):
 # ── repo discovery ────────────────────────────────────────────────────────────
 
 
+def test_initialize_git_metadata_only_on_unchanged_unclaimed_rows(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    sid = SessionId("initial-git")
+    sessions.create(_new(sid, cwd="/w"))
+    before = sessions.get(sid)
+    assert before.git_metadata_generation == 0
+    assert not sessions.initialize_git_metadata(sid, "/other", "stale", None)
+    assert not sessions.initialize_git_metadata(sid, "/w", " ", None)
+    assert sessions.get(sid) == before
+    assert sessions.initialize_git_metadata(sid, "/w", "topic", "/repo")
+    row = sessions.get(sid)
+    assert (row.cwd, row.git_metadata_generation, row.git_branch, row.git_repo_root) == ("/w", 1, "topic", "/repo")
+
+    sessions.update_cwd(sid, "/w", replace_git_meta=True)
+    sessions.create(_new("foreign", cwd="/w", profile_name="other-owner"))
+    sessions.create(_new("backfilled", cwd="/w", git_repo_root="/saved"))
+    for key in (sid, SessionId("foreign"), SessionId("backfilled")):
+        before = sessions.get(key)
+        assert before is not None
+        assert not sessions.initialize_git_metadata(key, "/w", "stale", "/stale")
+        assert sessions.get(key) == before
+
+
 def test_distinct_cwds_groups_counts_and_orders(backend, scope_a, scope_b):
     store_a = backend.open(scope_a)
     store_b = backend.open(scope_b)
