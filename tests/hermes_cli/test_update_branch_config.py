@@ -42,15 +42,16 @@ def test_check_uses_profile_branch_without_changing_channel_selection(
                        **({"channel": channel} if channel else {})}]
 
 
-def test_configured_branch_reaches_apply_target(parse_update, monkeypatch):
-    monkeypatch.setattr(config, "load_config_readonly", lambda: {"updates": {"branch": "topic/custom"}})
-    args = parse_update(["--no-gateway-restart"])
+@pytest.mark.parametrize("argv, expected", [([], "topic/custom"), (["--branch", "other"], "other")])
+def test_configured_branch_reaches_apply_target(parse_update, argv, expected):
+    config.get_config_path().write_text("updates:\n  branch: topic/custom\n", encoding="utf-8")
+    args = parse_update(["--no-gateway-restart", *argv])
     assert not main._update_preflight_handled(args)
     assert args.no_gateway_restart
     branch = main._resolve_update_branch(args)
     assert update_cmd_check.select_apply_target(
         args, branch, {"home": str(Path.cwd())}, git_cmd=None, stop=lambda: pytest.fail("update stopped"),
-    ) == ("origin/topic/custom", None, False, None)
+    ) == (f"origin/{expected}", None, False, None)
 
 
 @pytest.mark.parametrize("value", [False, ["main"], "bad:branch", "topic/*", "-topic"])
