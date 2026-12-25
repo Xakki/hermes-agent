@@ -9,13 +9,23 @@ canonical execution generation, which has settled by then and would refuse it.
 """
 from contextvars import Context
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from approval.notify_lease import current
 from gateway.config import Platform
 from gateway.session_ingress import owner_viewer_turn
 from gateway.turn_context import TurnContext
 from persistence.core.errors import AuthorityRefusal
+
+if TYPE_CHECKING:
+    from typing import Callable, TypedDict
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+
+    class _BackgroundMetadata(TypedDict, total=False):
+        background_notify: Callable[[dict], None]
+        canonical_background: bool
+        local_background_owner: tuple[SessionAuthority, LiveSession, str]
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +91,7 @@ def approval_transport(turn):
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
 
+    metadata: _BackgroundMetadata = {}
     platform = getattr(ctx.source, "platform", None)
     if platform == Platform.LOCAL and turn._approval_owner is not None:
         authority, session_id, generation = turn._approval_owner
@@ -93,11 +104,12 @@ def approval_transport(turn):
             live.controls.register_detached(authority, session_id, live, principal, generation, lease, data)
             _schedule_detached_review(origin._loop_for_step, authority, session_id, live, lease, data['request_id'])
 
-        notify.background_notify = local_background_notify
-        notify.canonical_background = True
+        metadata["background_notify"] = local_background_notify
+        metadata["canonical_background"] = True
         admission = owner_viewer_turn.get()
         if admission is not None and admission[0] is live and admission[1:] == (principal, generation):
-            notify.local_background_owner = (authority, live, principal)
+            metadata["local_background_owner"] = (authority, live, principal)
     elif str(getattr(platform, "value", "") or "") not in NON_MESSAGING_SESSION_SURFACES and not local_viewer_turn(turn):
-        notify.background_notify = background_notify
+        metadata["background_notify"] = background_notify
+    vars(notify).update(metadata)
     return notify

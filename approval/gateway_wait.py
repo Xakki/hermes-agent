@@ -17,6 +17,7 @@ import hashlib
 import logging
 import threading
 import time
+from typing import TYPE_CHECKING
 import uuid
 
 from agent.delegation_context import delegated_child_session
@@ -25,6 +26,9 @@ from approval import context as _ctx
 from approval.floors import DenyPolicyEvidence, DenyState
 from approval.human_wait import activity_heartbeat, human_wait_window
 from hermes_cli.pre_tool_provenance import PreToolEvidence, PreToolState
+
+if TYPE_CHECKING:
+    from approval.notify_lease import NotifyLease
 
 logger = logging.getLogger("approval.gate")
 
@@ -66,13 +70,13 @@ class _ApprovalEntry:
                  "review_epoch", "settle", "terminal_target", "text_deny_only")
 
     def __init__(self, data: dict):
-        self.owner = None
+        self.owner: NotifyLease | None = None
         self.native_review_candidate: tuple[str, ...] | None = None
         self.parent_denial_generation: int | None = None
         self.review_epoch: object | None = None
         self.terminal_target: TerminalReviewTarget | None = None
         self.child_session_id: str | None = None
-        self.deadline = None
+        self.deadline: float | None = None
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
@@ -101,9 +105,9 @@ class _ApprovalEntry:
         # The prompt timed out unanswered; followers woken by its event adopt that timeout.
         self.expired = False
 
-    def canonical_pending(self):
-        return (self.deadline is not None and self.owner.active and not self.event.is_set()
-                and time.monotonic() < self.deadline)
+    def canonical_pending(self) -> bool:
+        return (self.deadline is not None and self.owner is not None and self.owner.active
+                and not self.event.is_set() and time.monotonic() < self.deadline)
 
 
 def _identity_digest(text) -> str:
