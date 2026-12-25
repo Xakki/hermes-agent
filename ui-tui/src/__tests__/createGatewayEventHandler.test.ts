@@ -1271,7 +1271,11 @@ describe('createGatewayEventHandler', () => {
     ctx.session.resumeById = resumeById.mockImplementation(() => {
       patchUiState({ status: 'resuming…' })
 
-      return resumed.promise.then(() => patchUiState({ sid: 'sess-recovered', status: 'ready' }))
+      return resumed.promise.then(() => {
+        patchUiState({ sid: 'sess-recovered', status: 'ready' })
+
+        return true
+      })
     })
     ctx.session.STARTUP_RESUME_ID = ''
     ctx.session.recoverSidRef = ref<null | string>('sess-crashed')
