@@ -7,11 +7,22 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
+import typing
 from typing import Any
 
 from tui_gateway import git_probe
 
 from .method_ctx import bind_module
+
+if typing.TYPE_CHECKING:
+    from logging import Logger
+
+    from . import model_switch, store_handles
+
+    logger: Logger
+    _session_profile_runtime_scope = model_switch._session_profile_runtime_scope
+    _persistence_for = store_handles._persistence_for
 
 
 def _normalize_completion_path(path_part: str) -> str:

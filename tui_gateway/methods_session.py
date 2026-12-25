@@ -5,11 +5,13 @@ helpers (``_sessions``, ``_ok``, ``_err``, ...) bare; module-level helpers are p
 server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
+import typing
 
 from .method_ctx import HandlerRegistry, bind_module
-from .resume import child_history as _resume_child_history
-from .resume import read_with_retry as _resume_read_with_retry
-from .resume import read_history as _resume_read_history
+from .resume import child_history as _resume_child_history, read_with_retry as _resume_read_with_retry, read_history as _resume_read_history
+
+if typing.TYPE_CHECKING:
+    _enrich_listed_git_meta: typing.Callable[[typing.Any, list[dict]], None]
 
 _registry = HandlerRegistry()
 method = _registry.method
