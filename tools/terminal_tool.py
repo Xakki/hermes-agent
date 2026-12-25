@@ -32,13 +32,11 @@ from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
 
-
 def _redact_terminal_error_text(value: Any) -> str:
     """Force-redact text before serializing a terminal error envelope."""
     from agent.redact import redact_sensitive_text
 
     return redact_sensitive_text("" if value is None else str(value), force=True)
-
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
@@ -71,7 +69,6 @@ from terminal_backends.backends import (
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
 
-
 def _safe_parse_import_env(name: str, default: Any, converter, type_label: str):
     """Parse a module-level numeric env var; a malformed value must never make
     the module unloadable at import time (CLI, ACP, tests, tool discovery)."""
@@ -87,10 +84,8 @@ def _safe_parse_import_env(name: str, default: Any, converter, type_label: str):
         )
         return default
 
-
 # Hard cap on foreground timeout; override via TERMINAL_MAX_FOREGROUND_TIMEOUT env var.
 FOREGROUND_MAX_TIMEOUT = _safe_parse_import_env("TERMINAL_MAX_FOREGROUND_TIMEOUT", 600, int, "integer")
-
 
 # Approval / sudo-prompt UI callbacks (CLI registers prompt_toolkit-aware
 # ones). Thread-local so overlapping ACP sessions, each on its own executor
@@ -98,24 +93,19 @@ FOREGROUND_MAX_TIMEOUT = _safe_parse_import_env("TERMINAL_MAX_FOREGROUND_TIMEOUT
 # resolves approvals via the per-session queue in approval.gate instead.
 _callback_tls = threading.local()
 
-
 def _get_sudo_password_callback():
     return getattr(_callback_tls, "sudo_password", None)
 
-
 def _get_approval_callback():
     return getattr(_callback_tls, "approval", None)
-
 
 def set_sudo_password_callback(cb):
     """Register the CLI's sudo password prompt callback (per-thread slot)."""
     _callback_tls.sudo_password = cb
 
-
 def set_approval_callback(cb):
     """Register the dangerous-command approval prompt callback (per-thread slot)."""
     _callback_tls.approval = cb
-
 
 def _current_session_key() -> str:
     """Active gateway/WebUI session key, or "" outside sessions (ContextVar with
@@ -124,14 +114,12 @@ def _current_session_key() -> str:
 
     return get_session_env("HERMES_SESSION_KEY", "")
 
-
 def _current_session_profile() -> str:
     """Active session's Hermes profile name, or "" (same lookup discipline as
     :func:`_current_session_key`)."""
     from gateway.session_context import get_session_env
 
     return get_session_env("HERMES_SESSION_PROFILE", "")
-
 
 def _container_profile() -> str:
     """Profile whose persistent container a session-bound command uses: the bound home's profile when it is not
@@ -150,7 +138,6 @@ def _container_profile() -> str:
         return bound
     return session or home_profile_name()
 
-
 from approval.context import get_current_session_key
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
@@ -158,7 +145,6 @@ from approval.gate import (
     check_all_command_guards as _check_all_guards_impl, is_session_yolo_enabled,
     check_preconfirmed_command_guards as _check_preconfirmed_guards,
 )
-
 
 def _docker_volume_uses_host_path(volume_spec: str) -> bool:
     """Return True when a docker volume spec bind-mounts a host path."""
@@ -170,7 +156,6 @@ def _docker_volume_uses_host_path(volume_spec: str) -> bool:
         (len(vol) >= 3 and vol[1] == ":" and vol[2] in ("/", "\\"))
     )
 
-
 def _docker_has_host_access(config: dict[str, Any]) -> bool:
     """Return True when a Docker sandbox exposes host paths through bind mounts."""
     if config.get("env_type") != "docker":
@@ -181,7 +166,6 @@ def _docker_has_host_access(config: dict[str, Any]) -> bool:
         return True
     return any(_docker_volume_uses_host_path(vol) for vol in config.get("docker_volumes", []))
 
-
 def _check_all_guards(command: str, env_type: str,
                       has_host_access: bool = False) -> dict:
     """Delegate to the consolidated command guard with the CLI callback."""
@@ -189,9 +173,7 @@ def _check_all_guards(command: str, env_type: str,
                                   approval_callback=_get_approval_callback(),
                                   has_host_access=has_host_access)
 
-
 from terminal_backends.environment import EnvironmentConnectionError
-
 
 # Tool description for LLM
 TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.
@@ -218,7 +200,6 @@ _cleanup_running = False
 # Once-per-process guard for the docker orphan reaper.
 _docker_orphan_reaper_ran = False
 _docker_orphan_reaper_lock = threading.Lock()
-
 
 def _maybe_reap_docker_orphans(container_config: dict[str, Any]) -> None:
     """Run the docker orphan reaper once per process, if enabled.
@@ -264,7 +245,6 @@ def _maybe_reap_docker_orphans(container_config: dict[str, Any]) -> None:
                 removed, profile,
             )
 
-
 # Per-task environment overrides (never exposed to the model). RL/benchmark
 # envs and ACP register a custom image / cwd for a task_id BEFORE the agent
 # loop; sandbox creation consults this first, then the TERMINAL_* env vars.
@@ -285,7 +265,6 @@ _session_cwd_lock = threading.Lock()
 # site registers an explicit alias.
 _container_aliases: dict[str, str] = {}
 _container_alias_lock = threading.Lock()
-
 
 def session_cwd_key(task_id: Optional[str]) -> str:
     """The key the CALLING session's cwd record lives under, for a tool call carrying *task_id*.
@@ -314,13 +293,11 @@ def session_cwd_key(task_id: Optional[str]) -> str:
         return task_id or session_key
     return session_key or task_id or ""
 
-
 def tool_session_cwd(task_id: Optional[str]) -> Optional[str]:
     """Recorded cwd of the session making a tool call, or None: where its terminal's last ``cd``
     left it. Every tool that resolves a directory for the calling session reads it here, so a
     script and a relative file path follow the terminal."""
     return get_session_cwd(session_cwd_key(task_id))
-
 
 def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
     """Record *cwd* as *session_key*'s working directory (after a completed
@@ -334,19 +311,16 @@ def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
         if _session_cwd.get(key) != cwd:
             _session_cwd[key] = cwd
 
-
 def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
     """Recorded cwd for *session_key*, or None. No fallback chain on purpose:
     callers decide what an absent record means. None/empty keys read ``"default"``."""
     with _session_cwd_lock:
         return _session_cwd.get(_qualify_task_key(str(session_key or "default")))
 
-
 def clear_session_cwd(session_key: str) -> None:
     """Drop a session's cwd record (session teardown)."""
     with _session_cwd_lock:
         _session_cwd.pop(_qualify_task_key(session_key), None)
-
 
 def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
     """Cwd to write into a LIVE cached env, or None to leave it untouched.
@@ -388,7 +362,6 @@ def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
             return translated
     return None
 
-
 def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
     """Register per-task sandbox overrides (``docker_image``/``modal_image``/
     ``daytona_image`` or a plugin backend's ``<backend>_image``, ``env_type``,
@@ -427,7 +400,6 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
             if sanitized is not None:
                 env.cwd = sanitized
 
-
 def clear_task_env_overrides(task_id: str):
     """Drop a task's overrides, cwd record and container alias (rollout cleanup)."""
     overrides = _task_env_overrides.pop(_qualify_task_key(task_id), {})
@@ -437,7 +409,6 @@ def clear_task_env_overrides(task_id: str):
     with _container_alias_lock:
         _container_aliases.pop(task_id, None)
 
-
 def register_container_alias(child_task_id: str, parent_task_id: Optional[str]) -> None:
     """Make *child_task_id* resolve to *parent_task_id*'s container (called at
     delegate_task spawn). A missing parent id aliases to ``"default"``."""
@@ -445,7 +416,6 @@ def register_container_alias(child_task_id: str, parent_task_id: Optional[str]) 
         return
     with _container_alias_lock:
         _container_aliases[child_task_id] = str(parent_task_id or "default")
-
 
 def _resolve_container_alias(task_id: str) -> str:
     """Follow the child→parent alias chain (cycle-safe) for *task_id*."""
@@ -456,7 +426,6 @@ def _resolve_container_alias(task_id: str) -> str:
             seen.add(key)
             key = _container_aliases[key]
     return key
-
 
 def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
     """*task_id* plus its aliased ancestors, root excluded: a delegated child reads and
@@ -472,11 +441,9 @@ def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
             key = _container_aliases[key]
     return tuple(chain)
 
-
 def _is_isolation_override_key(key: str) -> bool:
     """An image (``docker_image``, a plugin backend's ``<backend>_image``) or ``env_type`` override."""
     return key == "env_type" or key.endswith("_image")
-
 
 def _has_isolation_overrides(task_id: Optional[str]) -> bool:
     """True when *task_id* registered image/env_type overrides — the single
@@ -484,7 +451,6 @@ def _has_isolation_overrides(task_id: Optional[str]) -> bool:
     container creation so the two can't drift."""
     overrides = _task_env_overrides.get(_qualify_task_key(task_id)) if task_id else None
     return bool(overrides and any(_is_isolation_override_key(str(key)) for key in overrides))
-
 
 @dataclass(frozen=True)
 class _SessionScope:
@@ -527,7 +493,6 @@ class _SessionScope:
     def docker_profile_scoped(self) -> bool:
         return self.env_type == "docker" and self.persistent
 
-
 def _session_scope() -> _SessionScope:
     """Bridge config → env once, then snapshot the backend scope for this call."""
     _ensure_terminal_env_bridged()
@@ -536,11 +501,9 @@ def _session_scope() -> _SessionScope:
         persistent=_tenv_bool("TERMINAL_CONTAINER_PERSISTENT", "true"),
     )
 
-
 def _docker_session_isolation_enabled() -> bool:
     """See :attr:`_SessionScope.docker_session_isolated` (used by the docker builder)."""
     return _session_scope().docker_session_isolated
-
 
 def _routed_home_task_key(profile_scoped: bool) -> Optional[str]:
     """Key for a session-less task serving a routed (non-launch) profile home, else None.
@@ -565,7 +528,6 @@ def _routed_home_task_key(profile_scoped: bool) -> Optional[str]:
     except OSError:
         return f"home:{override}"
 
-
 def _sessionless_container_key(profile_scoped: bool) -> str:
     """Container key when no session is bound (CLI, cron, kanban dispatcher workers).
 
@@ -582,7 +544,6 @@ def _sessionless_container_key(profile_scoped: bool) -> str:
         return routed
     return profile_container_key(home_profile_name()) if profile_scoped else "default"
 
-
 def _qualify_task_key(key: str) -> str:
     """Prefix a session-derived key with the routed profile/home, or return it unchanged.
 
@@ -597,7 +558,6 @@ def _qualify_task_key(key: str) -> str:
     from terminal_backends.hosted_scope import current_sandbox_key
     scope = current_sandbox_key() or _routed_home_task_key(profile_scoped=True)
     return f"{scope}:{key}" if scope else key
-
 
 def _resolve_container_task_id(task_id: Optional[str]) -> str:
     """Map a tool-call ``task_id`` to the ``_active_environments`` key. Order matters —
@@ -656,7 +616,6 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
         return _qualify_task_key(f"session:{session_key}")
     return _workspace_container_key(profile_container_key(_container_profile()), task_id)
 
-
 def workspace_key_for(cwd: str) -> str:
     """The ``:ws:`` digest of a host workspace: computed ONCE when the session binds it
     (``gateway.session_policy.bind_turn_workspace``), so container keying never depends on live
@@ -664,7 +623,6 @@ def workspace_key_for(cwd: str) -> str:
     import hashlib
     resolved = os.path.realpath(os.path.expanduser(cwd))
     return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
-
 
 def _workspace_container_key(base: str, task_id: Optional[str]) -> str:
     """Persistent Docker key for a session that registered a workspace: one container per
@@ -703,7 +661,6 @@ def _workspace_container_key(base: str, task_id: Optional[str]) -> str:
             return f"{base}:ws:{digest}"
     return base
 
-
 def resolve_task_overrides(task_id: Optional[str]) -> dict[str, Any]:
     """Return the env overrides for *task_id*, raw key first then collapsed.
 
@@ -726,14 +683,12 @@ def resolve_task_overrides(task_id: Optional[str]) -> dict[str, Any]:
         or {}
     )
 
-
 # Backends that take an image, keyed to the override/config key carrying it.
 _IMAGE_KEY_BY_BACKEND = {
     "docker": "docker_image",
     "modal": "modal_image",
     "daytona": "daytona_image",
 }
-
 
 def _select_image(env_type: str, overrides: dict[str, Any], config: dict[str, Any]) -> str:
     """Image for *env_type*: per-task override first, then config; "" for imageless backends. A plugin
@@ -744,19 +699,16 @@ def _select_image(env_type: str, overrides: dict[str, Any], config: dict[str, An
         return overrides.get(f"{env_type}_image") or ""
     return overrides.get(key) or config[key]
 
-
 def _task_backends(env_type: str, overrides: dict[str, Any]) -> frozenset[str]:
     """Backends a cached env may run on for a call planned on *env_type*: that one, plus an
     ``env_type`` the task registered for itself (an RL/benchmark rollout's own sandbox)."""
     declared = overrides.get("env_type")
     return frozenset({env_type, declared} if isinstance(declared, str) and declared else {env_type})
 
-
 def _planned_backends(task_id: Optional[str]) -> frozenset[str]:
     """:func:`_task_backends` for *task_id* under the terminal policy bound for this call."""
     overrides = resolve_task_overrides(task_id)
     return _task_backends(task_env_type(_get_env_config(), overrides), overrides)
-
 
 def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
     """The env cached under *key* when it runs on one of *backends*, else None. Caller holds
@@ -1305,7 +1257,6 @@ class _ApprovalVerdict:
     note: Optional[str] = None
     approved_run: bool = False
 
-
 def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
     """Run the command guards; ``force`` skips the approval layers but not the floor
     (``check_preconfirmed_command_guards``).
@@ -1352,7 +1303,6 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
         return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]))
     return _ApprovalVerdict()
 
-
 @dataclass
 class _ExecPlan:
     """Per-call execution parameters resolved before any environment is touched."""
@@ -1372,14 +1322,12 @@ class _ExecPlan:
     # terminal(command="cmd", background=true) instead of being refused: the command to run.
     auto_background_command: Optional[str] = None
 
-
 _PROMOTED_NOTE = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
     "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
     "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
 )
-
 
 def _plan_execution(
     command: Any, *, task_id: Optional[str], timeout: Optional[int],
@@ -1472,14 +1420,12 @@ def _plan_execution(
         promoted_from_foreground_timeout=promoted, auto_background_command=auto_bg,
     )
 
-
 _PROMOTED_NOTE_WAIT_ONLY = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
     "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
     "repeating the wait while it runs, and never spin on action=\"poll\"."
 )
-
 
 def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
@@ -1495,14 +1441,12 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
 
-
 def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """The guards' env: local now; a live sandbox from ONE lookup (no is-live/eviction race); else None, made after consent."""
     if plan.env_type == "local":
         return _acquire_env(plan, task_id)
     with _env_lock:
         return _lookup_active_env(plan.effective_task_id, task_id, plan.backends)
-
 
 def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str) -> None:
     """:func:`_pre_exec_block` under the command's deadline (its psutil probe has wedged for an hour, #111922); no verdict
@@ -1519,7 +1463,6 @@ def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir:
     if bounded.timed_out:
         raise _Rejected(_error_json(f"Terminal pre-execution guard did not finish within {timeout}s (process-identity "
                                     "probe wedged); the command was not run. Retry the call.", status="error"))
-
 
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """Cached env for the task, else create it under the per-task creation lock.
@@ -1565,12 +1508,10 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
         logger.info("%s environment ready for task %s", env_type, eff[:8])
         return new_env
 
-
 def _yield_kwargs(command: str, **ctx) -> dict:
     """``env.execute`` kwargs enabling yield-to-background (local backend only)."""
     handler = yield_to_background_handler(command=command, **ctx)
     return {"yield_handler": handler} if handler is not None else {}
-
 
 def _run_foreground(
     command: str, env: Any, plan: _ExecPlan, *,
@@ -1643,12 +1584,10 @@ def _run_foreground(
         command_cwd=command_cwd, approval_note=approval_note,
     )
 
-
 # Floor for the pre-exec guard's share of the command deadline: a short command timeout
 # (1s in tests, a few seconds in practice) must not turn the guard's own cold-start cost
 # (module imports, git probes under load) into a refusal; the wedge it bounds lasted an hour.
 _PRE_EXEC_GUARD_MIN_TIMEOUT_S = 30
-
 
 def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     """An explicit ``workdir`` the model named is never swapped for a parent: a typo would run
@@ -1665,7 +1604,6 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
             # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
             exit_code=126, status="error", executed=False,
         ))
-
 
 def _pre_exec_block(
     command: str, *, env: Any, env_type: str, cwd: str,
@@ -1694,7 +1632,6 @@ def _pre_exec_block(
         if blocked:
             raise _Rejected(blocked)
 
-
 def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir) -> TerminalReviewTarget | None:
     if plan.env_type != "local" or not is_local_review_child(session_key):
         return None
@@ -1717,14 +1654,12 @@ def _terminal_review_target(command, plan, env, *, session_key, cwd_key, workdir
     deny_policy = native_deny_evidence(command, read_native_deny_rules()) if pre_tool is not None else None
     return TerminalReviewTarget(_identity_digest(command), cwd, (info.st_dev, info.st_ino), env, lease, pre_tool, deny_policy)
 
-
 _PTY_DISABLED_REASON = (
     "PTY disabled for this command because it expects piped stdin/EOF "
     "(for example gh auth login --with-token). For local background "
     "processes, call process_manage(action='close') after writing so it receives "
     "EOF."
 )
-
 
 def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> str:
     """Infrastructure failure (SSH host down, Docker daemon unreachable), distinct
@@ -1745,7 +1680,6 @@ def _degraded_result(e: EnvironmentConnectionError, task_id: Optional[str]) -> s
         "retry_hint": e.retry_hint,
         "error": f"Terminal backend degraded: {e.reason}",
     }, ensure_ascii=False)
-
 
 def terminal_tool(
     command: str,
@@ -1877,7 +1811,6 @@ def terminal_tool(
     except Exception as e:
         return _metered(None if _host_local else plan, _fatal_error_json(e), error_class="exception")
 
-
 def check_terminal_requirements() -> bool:
     """Check if all requirements for the terminal tool are met. The reason for a failure is kept for
     :func:`terminal_backend_unavailable_reason` (CLI startup notice / doctor)."""
@@ -1889,7 +1822,6 @@ def check_terminal_requirements() -> bool:
         logger.error("Terminal requirements check failed: %s", e, exc_info=True)
         _record_unavailable_reason(f"the requirements check failed: {e}")
         return False
-
 
 from tools.registry import registry
 
@@ -1945,7 +1877,6 @@ TERMINAL_SCHEMA = {
     }
 }
 
-
 def _handle_terminal(args, **kw):
     evidence = original_pre_tool.get()
     if evidence is not None and not evidence.matches("terminal", args, session_id=_approval_session_id.get(),
@@ -1953,7 +1884,6 @@ def _handle_terminal(args, **kw):
         evidence = replace(evidence, state=PreToolState.INCOMPLETE)
     with terminal_pre_tool_scope(evidence):
         return _dispatch_terminal(args, **kw)
-
 
 def _dispatch_terminal(args, **kw):
     from agent.terminal_approval_batch import validate_prepared_terminal
@@ -2031,7 +1961,6 @@ def _dispatch_terminal(args, **kw):
         persist_on_release=persist_on_release,
     )
 
-
 def _terminal_deadline_floor(args: dict) -> float | None:
     """How long this call actually blocks the tool worker, so the executor's generic
     deadline can be raised to clear it (see ToolEntry.deadline_floor).
@@ -2056,7 +1985,6 @@ def _terminal_deadline_floor(args: dict) -> float | None:
         return float(_parse_env_var("TERMINAL_TIMEOUT", "180"))
     except ValueError:
         return None
-
 
 registry.register(
     name="terminal",
