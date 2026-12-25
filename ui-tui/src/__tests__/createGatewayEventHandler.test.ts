@@ -1258,17 +1258,14 @@ describe('createGatewayEventHandler', () => {
   })
 
   it('on gateway.ready after a crash, resumes the recovered session once and skips forge', async () => {
-    const appended: Msg[] = []
-    const newSession = vi.fn()
-    const resumeById = vi.fn()
     let resolveResumed!: () => void
     const resumed = { promise: new Promise<void>(r => { resolveResumed = r }), resolve: () => resolveResumed() }
-    const ctx = buildCtx(appended)
+    const ctx = buildCtx([])
+    const { newSession, resumeById } = ctx.session
 
-    ctx.session.newSession = newSession
     // Mimic resumeById's synchronous status write so the test proves the
     // "recovering session…" label is applied *after* (and survives) it.
-    ctx.session.resumeById = resumeById.mockImplementation(() => {
+    resumeById.mockImplementation(() => {
       patchUiState({ status: 'resuming…' })
 
       return resumed.promise.then(() => {
@@ -1277,7 +1274,6 @@ describe('createGatewayEventHandler', () => {
         return true
       })
     })
-    ctx.session.STARTUP_RESUME_ID = ''
     ctx.session.recoverSidRef = ref<null | string>('sess-crashed')
 
     const onEvent = createGatewayEventHandler(ctx)
