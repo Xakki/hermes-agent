@@ -158,6 +158,39 @@ def test_close_keeps_a_reused_descriptors_new_owner(tmp_path, monkeypatch):
             original_close(fd)
 
 
+@pytest.mark.parametrize("directory", ["tools", "data"])
+def test_interpreter_ancestor_is_metadata_only(protected_home, monkeypatch, directory):
+    from tests import home_io_guard
+
+    prefix = protected_home / "tools" / "python"
+    monkeypatch.setattr(home_io_guard, "_INTERPRETER_PREFIX_STRS", (os.path.normcase(str(prefix)),))
+    monkeypatch.setenv("PATH", "")
+    guard = home_io_guard.HomeIOGuard(lambda: [protected_home])
+    guard.check(prefix.parent, metadata=True)
+    target = protected_home / directory
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target)
+
+
+@pytest.mark.parametrize("metadata", [True, False])
+def test_path_executable_lookup_does_not_grant_read_access(protected_home, monkeypatch, metadata):
+    from tests.home_io_guard import HomeIOGuard
+
+    entry = protected_home / "tools" / "node" / "bin"
+    monkeypatch.setenv("PATH", str(entry))
+    guard = HomeIOGuard(lambda: [protected_home])
+    target = entry / "node"
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target, destructive=True)
+    if metadata:
+        guard.check(target, metadata=True)
+    else:
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            guard.check(target)
+
+
 def test_path_metadata_exemption_tracks_path_changes(protected_home, monkeypatch):
     from tests.home_io_guard import HomeIOGuard
 
@@ -200,6 +233,31 @@ def test_resolving_a_path_entry_under_the_home_is_command_lookup(protected_home,
         guard.check(protected_home / "tools" / "other", metadata=True)
     with pytest.raises(AssertionError, match="REAL hermes home"):
         guard.check(entry.parent, metadata=False)
+
+
+def test_only_checkout_payload_manifest_can_be_read(tmp_path, monkeypatch):
+    from pm.environments import payload_root
+    from tests import conftest, home_io_guard
+
+    home = tmp_path.resolve() / "protected"
+    checkout = home / "hermes-agent"
+    checkout.mkdir(parents=True)
+    manifest = home / "manifest.json"
+    manifest.write_text('{"repo":"hermes-agent"}', encoding="utf-8")
+    other = tmp_path / "another-home"
+    monkeypatch.setattr(home_io_guard, "_PAYLOAD_MANIFEST", os.path.normcase(str(manifest)))
+    prefixes = (*home_io_guard._INTERPRETER_PREFIX_STRS, os.path.normcase(str(checkout)))
+    monkeypatch.setattr(home_io_guard, "_INTERPRETER_PREFIX_STRS", prefixes)
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home, other])
+    guard = home_io_guard.HomeIOGuard(lambda: [home, other])
+    assert payload_root(checkout) == home
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest, file_read=True, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest)
+    for path in (other / "manifest.json", home / "data" / "manifest.json", home / "config.yaml"):
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            path.read_text(encoding="utf-8")
 
 
 def test_checkout_inside_a_guarded_root_is_not_hermes_state():
