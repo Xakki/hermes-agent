@@ -393,14 +393,11 @@ def _scan_skill_md(
 ) -> Optional[tuple[dict, str, str]]:
     """Register one SKILL.md in *commands* (no-op when filtered or colliding). Returns its unfiltered
     parse ``(frontmatter, name, description)`` (None for a skipped path) so callers may cache it."""
-    from tools.skills_tool import _parse_frontmatter
+    from tools.skills_tool_metadata import read_skill_metadata
     if any(part in _SCAN_SKIP_PARTS for part in skill_md.parts):
         return None
-    frontmatter, body = _parse_frontmatter(skill_md.read_text(encoding='utf-8-sig'))
-    description = frontmatter.get('description', '') or next(
-        (line.strip()[:80] for line in body.strip().split('\n') if line.strip() and not line.strip().startswith('#')),
-        '',
-    )
+    frontmatter, fallback = read_skill_metadata(skill_md, full=True)
+    description = frontmatter.get('description', '') or fallback
     parsed = (frontmatter, frontmatter.get('name', skill_md.parent.name), description)
     _register_skill_command(skill_md, parsed, disabled, seen_names, commands)
     return parsed
@@ -673,9 +670,10 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
         current = _skill_dirs_signature()
         if current is None or scanned_at is None or current == scanned_at:
             return cached
-    # Scan outside the lock — file I/O and deferred imports; concurrent scans
-    # are safe since each builds its own map.
-    return scan_skill_commands()
+    # One builder per missing scope; unrelated scopes and deferred imports stay
+    # outside the publication lock. Explicit scan/reload calls still force a scan.
+    from agent.skill_commands_discovery import coalesced_scan
+    return coalesced_scan(key, cached)
 
 
 # Plugin projection cache. The projection re-parses every plugin SKILL.md and sits on the

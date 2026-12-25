@@ -5,7 +5,6 @@ scripts/. `skills_list` returns name/description only; `skill_view` returns full
 linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
-import copy
 import hashlib
 import json
 import logging
@@ -36,6 +35,7 @@ from tools.skills_tool_plugin import (
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
+from tools.skills_tool_metadata import clear_skill_metadata_cache, read_skill_metadata
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
 
@@ -59,6 +59,7 @@ def clear_skills_cache() -> None:
     with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
+    clear_skill_metadata_cache()
 
 
 def _walk_dir_tree_signature(
@@ -294,8 +295,8 @@ def _get_category_from_path(skill_path: Path) -> Optional[str]:
 
 
 # Content-keyed parse memo: {(kind, path_str): (digest, parsers, value)}. skill_view's lookup
-# re-parses the frontmatter of EVERY SKILL.md under every root to match declared names, and a
-# catalog rescan re-parses every file it walks; YAML parsing was ~75% of a warm skill_view.
+# re-parses the frontmatter of EVERY SKILL.md under every root to match declared names;
+# YAML parsing was ~75% of a warm skill_view.
 # The file is still read on every call (fresh data); cache only the SHA-256 digest, not the skill body. ``parsers`` pins the parser
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
 _PARSE_MEMO: dict = {}
@@ -335,16 +336,6 @@ def _declared_skill_name(skill_md: Path):
     except (OSError, UnicodeError):
         return None
     return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
-
-
-def _catalog_row_fields(text: str) -> tuple:
-    """``(frontmatter, description)`` of a catalog row's (truncated) SKILL.md text."""
-    frontmatter, body = _parse_frontmatter(text)
-    description = frontmatter.get("description", "")
-    if not description:  # first non-heading body line (a null value stays null)
-        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                            if ln and not ln.startswith("#")), description)
-    return frontmatter, description
 
 
 def _parse_tags(tags_value) -> list[str]:
@@ -427,10 +418,10 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
-                    if not isinstance(description, str):  # memo-shared value: detach it
-                        description = copy.deepcopy(description)
+                    frontmatter, fallback = read_skill_metadata(skill_md)
+                    description = frontmatter.get("description", "")
+                    if not description:  # first non-heading body line (a null value stays null)
+                        description = fallback or description
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
