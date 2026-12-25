@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff/path-scoped guards.
 
-Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
-available from git hook stdin, else merge-base with ``origin/main``), executing Python and
-TypeScript lanes in parallel so clean-HEAD pushes stay fast while catching broken diffs before CI.
+Feature pushes use the merge-base with the destination remote's tracked ``main``. Updates to
+``main`` itself use the previous destination commit. Checks run in parallel across Python and
+TypeScript lanes so clean-HEAD pushes stay fast while catching broken diffs before CI.
 Dirty or non-HEAD pushes materialize an isolated snapshot and run both the pushed commit's
 ``scripts/check`` and the same workspace JS/TS lint + typecheck lane.
 
@@ -151,52 +151,40 @@ def _is_zero_sha(sha: str | None) -> bool:
     return bool(sha) and set(sha) <= {"0"}
 
 
-def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
-    proc = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-        cwd=repo,
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=30,
-        check=False,
-    )
-    return proc.returncode == 0
-
-
-def _try_default_base(repo: Path, tip: str) -> str | None:
-    """Merge-base with ``origin/main`` (or ``main`` when distinct from ``tip``)."""
-    mb = gitio.git(repo, "merge-base", tip, "origin/main", check=False).strip()
-    if mb:
-        return mb
-    mb = gitio.git(repo, "merge-base", tip, "main", check=False).strip()
-    if mb and mb != tip:
-        return mb
-    return None
-
-
 def _resolve_push_base(
     repo: Path,
     base_override: str | None,
     local_sha: str,
     remote_sha: str | None = None,
+    *,
+    remote: str = "origin",
+    remote_ref: str = "",
 ) -> str:
-    """Resolve the comparison base for pushing ``local_sha`` to a destination at ``remote_sha``."""
+    """Judge a feature against the main it incorporates, not against its previous publication."""
     if base_override:
         return gitio.resolve_rev(repo, base_override)
-    if remote_sha and not _is_zero_sha(remote_sha):
-        remote_commit = gitio.commit_or_none(repo, remote_sha)
-        if remote_commit:
-            if remote_commit == local_sha or _is_ancestor(repo, remote_commit, local_sha):
-                return remote_commit
-            mb = gitio.git(repo, "merge-base", local_sha, remote_commit, check=False).strip() or None
-            default = _try_default_base(repo, local_sha)
-            if default and default != local_sha and (not mb or _is_ancestor(repo, mb, default)):
-                return default
-            if mb and mb != local_sha:
-                return mb
-    default = _try_default_base(repo, local_sha)
-    if default:
-        return default
+    updating = bool(remote_sha and not _is_zero_sha(remote_sha))
+    old = gitio.commit_or_none(repo, remote_sha) if remote_sha and updating else None
+    feature = remote_ref.startswith("refs/heads/") and remote_ref != "refs/heads/main"
+    if old and (old == local_sha or not feature):
+        return old
+
+    tracking = f"refs/remotes/{remote}/main"
+    main = gitio.git(repo, "show-ref", "--verify", "--hash", tracking, check=False).strip()
+    base = gitio.git(repo, "merge-base", local_sha, main, check=False).strip() if main else None
+    if base and base != local_sha:
+        # A revert can restore main's tree without restoring its commit ID.
+        if not updating or gitio.resolve_tree(repo, base) != gitio.resolve_tree(repo, local_sha):
+            return base
+    if old:
+        return old
+    if updating:
+        raise RuntimeError("no usable merge-base or local destination commit; pass --base")
+    if base and not remote_ref:
+        return base
+    local_base = gitio.git(repo, "merge-base", local_sha, "refs/heads/main", check=False).strip()
+    if local_base and local_base != local_sha:
+        return local_base
     parent = gitio.commit_or_none(repo, f"{local_sha}^1")
     return parent or _EMPTY_TREE
 
@@ -766,7 +754,9 @@ def _judge_commit_snapshot(
         return check_rc if check_rc != 0 else js_rc
 
 
-def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:
+def _run_from_git_stdin(
+    repo: Path, *, remote: str = "origin", base_override: str | None = None, dry_run: bool = False
+) -> int:
     """Judge every ref pushed via git pre-push stdin, falling back to snapshot for non-HEAD/dirty trees."""
     raw_lines = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
     if not raw_lines:
@@ -785,6 +775,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         if len(parts) < 2:
             continue
         local_sha = parts[1]
+        remote_ref = parts[2] if len(parts) >= 3 else ""
         remote_sha = parts[3] if len(parts) >= 4 else None
         if _is_zero_sha(local_sha):
             continue
@@ -798,7 +789,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         )
         if probe.returncode != 0:
             continue
-        base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
+        base = _resolve_push_base(repo, base_override, local_sha, remote_sha, remote=remote, remote_ref=remote_ref)
         if base == local_sha:
             continue
         if local_sha == head_sha:
@@ -816,7 +807,8 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=REPO)
-    parser.add_argument("--base", default=None, help="base revision (default: merge-base with origin/main)")
+    parser.add_argument("--base", default=None, help="explicit comparison revision")
+    parser.add_argument("--remote", default="origin", help="remote whose tracked main supplies the merge-base")
     parser.add_argument("--head", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--files", nargs="*", default=None, help="explicit repo-relative files instead of git diff")
     parser.add_argument("--from-stdin", action="store_true", help="read git pre-push ref lines from stdin")
@@ -831,9 +823,11 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["GIT_WORK_TREE"] = str(repo)
     try:
         if args.from_stdin:
-            return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run)
+            # A missing destination object in a partial clone must not trigger a fetch.
+            os.environ["GIT_NO_LAZY_FETCH"] = "1"
+            return _run_from_git_stdin(repo, remote=args.remote, base_override=args.base, dry_run=args.dry_run)
         head = gitio.resolve_rev(repo, args.head)
-        base = _resolve_push_base(repo, args.base, head, None)
+        base = _resolve_push_base(repo, args.base, head, remote=args.remote)
         head_sha = gitio.commit_or_none(repo, "HEAD")
         if args.files is not None:
             if head != head_sha:
