@@ -137,7 +137,8 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             deadlineMs: promptDeadlineMs(p.deadline_ms),
             description: str(p.description) || t('session.request.dangerousCommand'),
             requestId: request.id,
-            smartDenied: p.smart_denied === true
+            smartDenied: p.smart_denied === true,
+            why: str(p.why) || undefined
           }
         })
         open(request, t('session.status.approvalNeeded'))

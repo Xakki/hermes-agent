@@ -153,7 +153,7 @@ def clarify_tool(questions, callback: Optional[Callable] = None) -> str:
         shown.append({**q, "question": question, "choices_offered": offered, "auto_select_safe": safe,
                       "choices": mark_recommended(list(offered)) if offered else None})
     # Observers see the questions only; the answers stay in the tool result.
-    with human_input_request("clarify", prompt="\n".join(q["question"] for q in shown)) as human:
+    with human_input_request("clarify", prompt="\n".join(str(q["question"]) for q in shown)) as human:
         try:
             reply = callback(shown)
             human.outcome = str(reply.get("outcome") or "")
