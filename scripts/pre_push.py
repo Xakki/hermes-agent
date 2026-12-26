@@ -593,7 +593,7 @@ def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob
         if proc.returncode is None:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch (win32 returns above)
-            except ProcessLookupError:
+            except OSError:
                 pass
         _reap_and_close()
         raise
