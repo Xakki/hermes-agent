@@ -300,7 +300,8 @@ class WorkerControls:
                 _die_with_owner()
 
     def approval(self, data):
-        from approval.gate import ack_gateway_approval, observe_gateway_wait_start
+        from approval.gate import ack_gateway_approval
+        from approval.gateway_wait import observe_gateway_wait_start
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
         ack_gateway_approval(self.route, data['request_id'])

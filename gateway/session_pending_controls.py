@@ -7,7 +7,8 @@ from copy import deepcopy
 
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
-from approval.gate import list_gateway_approvals, observe_gateway_wait_start, resolve_gateway_approval
+from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.gateway_wait import observe_gateway_wait_start
 
 
 class PendingControls:

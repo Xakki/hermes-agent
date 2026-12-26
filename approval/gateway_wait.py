@@ -322,3 +322,13 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             "Approval wait ended (state=%s, resolved=%s, choice=%s, request_id=%s, session=%s)",
             state, resolved, choice, entry.data.get("request_id"), session_key)
         return _finish(payload, resolved, choice, entry.reason, **extra)
+
+
+def observe_gateway_wait_start(session_key: str, request_id: str, observer) -> None:
+    """During notification, observe the native wait's display deadline without answering it."""
+    from approval import gate as _approval
+
+    with _approval._lock:
+        entry = _approval._entry_for_request(session_key, request_id)
+        if entry is not None:
+            entry.wait_start_observers.append(observer)
