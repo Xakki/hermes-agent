@@ -1274,19 +1274,19 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
     host (#121486). Never refreshes or writes.
     """
     from hermes_cli import auth  # call-time lookup: the facade name callers and tests patch
-    from hermes_cli.auth import _nonempty_str, read_credential_pool
+    from hermes_cli.auth import _codex_access_token_is_expiring, _nonempty_str, read_credential_pool
 
     primary: tuple[str, str] = ("", "")
     primary_source = ""
+    primary_expiring = False
     try:
         creds = auth.resolve_codex_runtime_credentials(read_only=True)
         primary = str(creds.get("api_key") or ""), str(creds.get("base_url") or "")
         primary_source = str(creds.get("source") or "")
-        if primary[0] and not _codex_access_token_is_expiring(primary[0], 0):
-            return primary
+        primary_expiring = bool(primary[0]) and _codex_access_token_is_expiring(primary[0], 0)
         # Runtime refreshes and selects a refreshable singleton, so never list another account's
         # gated models in its place.
-        if primary[0] and primary_source == "hermes-auth-store" and _codex_singleton_is_refreshable():
+        if primary_expiring and primary_source == "hermes-auth-store" and _codex_singleton_is_refreshable():
             return primary
     except AuthError as exc:
         # A missing singleton is not fatal to discovery: its credential pool may still list.
@@ -1309,12 +1309,24 @@ def resolve_codex_catalog_credentials() -> tuple[str, str]:
 
     # When the expired primary pool row can still refresh, direct runtime resolution refreshes
     # and selects it — so do not advertise another account's gated models in its place.
-    if primary[0] and primary_source == "credential_pool" and any(
+    if primary_expiring and primary_source == "credential_pool" and any(
         _stripped(e.get("access_token")) == primary[0] and _pool_row_is_refreshable(e)
         for e in non_cooling
     ):
         return primary
-    for entry in (*non_cooling, *cooling):
+
+    # Rank only available accounts. A malformed priority must not discard the pool.
+    try:
+        ranked = sorted(non_cooling, key=lambda row: int(row.get("priority") or 0))
+    except (TypeError, ValueError, OverflowError):
+        ranked = non_cooling
+    for entry in ranked:
+        token = _stripped(entry.get("access_token"))
+        if not _codex_access_token_is_expiring(token, 0):
+            return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
+    if primary[0] and not primary_expiring:
+        return primary
+    for entry in cooling:
         token = _stripped(entry.get("access_token"))
         if not _codex_access_token_is_expiring(token, 0):
             return token, _codex_pool_route_base_url(_stripped(entry.get("base_url")))
