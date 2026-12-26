@@ -52,11 +52,9 @@ native_write_started = ContextVar('native_write_started', default=False)
 # while acceptance itself still waits for the commit.
 messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('messaging_admission', default=None)
 
-
 # The reader doesn't yet know which profile (and hence route epoch) owns a relay frame.
 # Order arrivals and stops on one clock, then compare only against the resolved route.
 route_order = count(1)
-
 
 def admission_row(record):
     """The admission row dict of *record* (None stays None) that the drain, the settlement and the
@@ -67,7 +65,6 @@ def admission_row(record):
     row.pop('queued_owner_epoch', None)
     row.pop('batch', None)
     return row
-
 
 @dataclass
 class LiveSession:
@@ -169,15 +166,12 @@ class LiveSession:
         from gateway.session_detached import detached_route_of
         return detached_route_of(self.source) is not None
 
-
 def _log_drain_failure(task):
     """A dead pump is the one failure this module must never swallow."""
     if task.cancelled() or task.exception() is None:
         return
     import logging
     logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
-
-
 
 @contextlib.asynccontextmanager
 async def keyed_turn(table, key, *, queued=None):
@@ -195,7 +189,6 @@ async def keyed_turn(table, key, *, queued=None):
         entry[1] -= 1
         if not entry[1]:
             del table[key]
-
 
 class SessionAuthority:
     def __init__(self, runner, *, profile_id, instance_id, epoch, persistence):
@@ -1532,6 +1525,10 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
+            if kind == 'approval' and isinstance(prompt_id, str) and prompt_id in live.controls.detached:
+                if not live.event_stream.fanout.contains(self.events.get(actor.transport_id)):
+                    raise AuthorityRefusal('permission_denied')
+                return live.controls.respond_detached(ref.session_id, actor, generation, prompt_id, response)
 
         def answer():
             if actor not in live.subscribers.values():
@@ -1556,6 +1553,10 @@ class SessionAuthority:
             first = session_queue_hold.next_queued(pending)
             if await session_queue_hold.drain_holds_head(self, ref, live, first):
                 return 'held', first
+            from gateway.session_automation import checked_detached_review, is_detached_approval_review
+            private_review = first is not None and is_detached_approval_review(first)
+            if private_review:
+                checked_detached_review(self, ref, live, first)
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
@@ -1585,7 +1586,9 @@ class SessionAuthority:
                     current = await store.aio.admissions.get(admission_id=first['admission_id'])
                     if current is None or current.status != 'queued':
                         return False, first
-                if 'local_automation_v1' in first['payload']:
+                if private_review:
+                    checked_detached_review(self, ref, live, first)
+                elif 'local_automation_v1' in first['payload']:
                     from gateway.session_automation import check_local_automation
                     check_local_automation(self, ref, first)
                 else:
@@ -1906,7 +1909,6 @@ class SessionAuthority:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
 
-
 def backfill_legacy_session_owners(store):
     """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
 
@@ -1930,7 +1932,6 @@ def backfill_legacy_session_owners(store):
         logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
     return stamped
 
-
 def backfill_compression_created_sources(store):
     """List conversations compressed before write-time stamping under their surface again: a chain
     root without a created_source takes its nearest stamped continuation's. Idempotent and never
@@ -1946,7 +1947,6 @@ def backfill_compression_created_sources(store):
     if stamped:
         logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
     return stamped
-
 
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
     """Call after exclusive profile ownership, before connecting adapters/API.

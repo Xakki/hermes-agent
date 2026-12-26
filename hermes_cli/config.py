@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, MutableMapping, Optional, Set, Tuple
 
@@ -1779,9 +1780,13 @@ def load_config() -> dict[str, Any]:
     return ConfigStore.active().read(ConfigLayer.MERGED)
 
 
-def load_config_readonly() -> dict[str, Any]:
-    """``load_config()`` without the defensive deepcopy. **Mutating the returned dict (or any
-    nested structure) corrupts the in-process cache for every subsequent caller.**"""
+def load_config_readonly(*, strict: bool = False) -> dict[str, Any]:
+    """``load_config()`` without the defensive deepcopy (~half of the 265us cache-hit cost).
+    **Mutating the returned dict (or any nested structure) corrupts the in-process cache for
+    every subsequent caller** — only for code paths that never write to the result.
+    Strict policy readers require fresh user and managed reads, not cached fallback data."""
+    if strict:
+        return _load_config_impl(want_deepcopy=False, strict=True)
     return ConfigStore.active().read(ConfigLayer.MERGED, readonly=True)
 
 
@@ -1913,19 +1918,8 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     return lkg_copy
 
 
-def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], Any]:
-    """Apply the managed-scope overlay; returns ``(merged, managed_config_or_falsy)``.
-    Managed wins at the leaf and is applied AFTER user expansion so a user ``${VAR}`` cannot shadow
-    a managed literal: managed values expand only against the process environment. This
-    deliberately inverts the usual env-over-config precedence for the keys the managed layer pins
-    (docs/design/managed-scope.md §4.1)."""
-    managed_config = managed_scope.load_managed_config()
-    if not managed_config:
-        return expanded, managed_config
-    # The same bare-model rule as managed_scope.apply_managed_overlay.
-    expanded, managed_normalized = managed_scope.promote_bare_models(
-        expanded, _normalize_root_model_keys(managed_config))
-    return _deep_merge(expanded, _expand_env_vars(managed_normalized)), managed_config
+_merge_managed_overlay = partial(managed_scope.merge_config_overlay, normalize=_normalize_root_model_keys,
+                                 expand=_expand_env_vars, merge=_deep_merge)
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
@@ -1960,10 +1954,13 @@ def _load_config_impl(
     backup: bool = True,
     allow_backup: Optional[bool] = None,
     fail_closed: bool = False,
+    strict: bool = False,
 ) -> dict[str, Any]:
     explicit = config_path is not None
     write_backup = backup if allow_backup is None else allow_backup
     if not explicit and (snapshot := _worker_config_snapshot()) is not None:
+        if strict:
+            raise ValueError("A worker snapshot is not current policy")
         return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
 
@@ -1971,7 +1968,7 @@ def _load_config_impl(
     try:
         fast_path = config_path if explicit else get_config_path()
         fast_key = f"{fast_path}\0ignored" if ignored else str(fast_path)
-        if fast_key in _LOAD_CONFIG_CACHE:
+        if not strict and fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
                 return copy.deepcopy(hit) if want_deepcopy else hit
@@ -1984,14 +1981,14 @@ def _load_config_impl(
         target_path = config_path if explicit else get_config_path()
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
-        if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
+        if not strict and (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
             return copy.deepcopy(hit) if want_deepcopy else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:
-                config, user_config = _merge_user_config_into(target_path, path_key, config, write_backup)
+                config, user_config = _merge_user_config_into(target_path, path_key, config, write_backup and not strict)
             except Exception as e:
-                if fail_closed:
+                if fail_closed or strict:
                     raise
                 lkg = _last_known_good_fallback(target_path, path_key, cache_sig if backup else None, e)
                 if lkg is not None:
@@ -2002,7 +1999,9 @@ def _load_config_impl(
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized), strict=strict)
+        if strict:
+            return expanded
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
