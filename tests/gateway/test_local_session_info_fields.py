@@ -46,6 +46,28 @@ def test_lazy_session_info_uses_the_policy_route_provider(tmp_path):
     assert _session_provider(None, None, auto_policy) == ''
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('backend', ['local', 'docker'])
+async def test_status_workspace_carries_the_sessions_terminal_backend(tmp_path, monkeypatch, backend):
+    from gateway import session_policy
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info
+    from tests.gateway.test_surface_admission import _authority
+    from tui_gateway.contracts.canonical import CanonicalSessionInfo
+
+    async def answer(event):
+        return 'ok'
+
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    (tmp_path / 'config.yaml').write_text(f'terminal:\n  backend: {backend}\n')
+    policy = session_policy.build_policy({'cwd': str(tmp_path)}, {'model': {'default': 'm'}})
+    authority.runner._cached_agent_for = lambda route: None
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda *_: policy)
+    result = local_session_info(authority, SessionRef('p', 's'))
+    info = CanonicalSessionInfo.model_validate(result).model_dump(exclude_unset=True)
+    assert info['cwd'] == str(tmp_path)
+    assert info['terminal_backend'] == backend
+
 
 @pytest.mark.asyncio
 async def test_an_unresolved_route_provider_is_left_out_not_sent_empty(tmp_path, monkeypatch):
