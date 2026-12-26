@@ -50,14 +50,14 @@ def test_search_filters_before_content(tmp_path, monkeypatch):
     for name in ("visible.txt", "blocked.txt", "other.log"):
         (tmp_path / name).write_text("needle")
     ops = tools._get_file_ops("default")
-    original = ops._run_search_pipeline
+    original = ops.searcher._run_search_pipeline
     calls = []
 
     def observe(parts, *args, **kwargs):
         calls.append(parts[parts.index("--") + 1:])
         return original(parts, *args, **kwargs)
 
-    monkeypatch.setattr(ops, "_run_search_pipeline", observe)
+    monkeypatch.setattr(ops.searcher, "_run_search_pipeline", observe)
     monkeypatch.setattr(ops, "hidden_match_counts", lambda *a: pytest.fail("unfiltered probe"))
     result = json.loads(tools.search_tool("needle", path=str(tmp_path)))
     assert result.get("total_count") == 1, result
@@ -219,12 +219,12 @@ def test_search_single_human_decision(tmp_path, panel, monkeypatch):
     for name in ("one", "two", "hidden"):
         (tmp_path / name).write_text("needle")
     ops = tools._get_file_ops()
-    original = ops._run_search_pipeline
-    monkeypatch.setattr(ops, "_run_search_pipeline", lambda *a, **k: pytest.fail("premature search"))
+    original = ops.searcher._run_search_pipeline
+    monkeypatch.setattr(ops.searcher, "_run_search_pipeline", lambda *a, **k: pytest.fail("premature search"))
     assert "error" in json.loads(tools.search_tool("needle", path=str(tmp_path)))
     [(command, _, _)] = panel["calls"]
     assert "one" in command and "two" in command and "hidden" not in command and "needle" not in command
-    monkeypatch.setattr(ops, "_run_search_pipeline", original)
+    monkeypatch.setattr(ops.searcher, "_run_search_pipeline", original)
     panel["answer"] = "once"
     assert json.loads(tools.search_tool("needle", path=str(tmp_path)))["total_count"] == 2
     assert len(panel["calls"]) == 2
@@ -302,7 +302,7 @@ def test_search_oversize_prompt_never_scans(tmp_path, panel, monkeypatch):
     for i in range(33):
         (root / str(i)).write_text("probe")
     ops = tools._get_file_ops()
-    monkeypatch.setattr(ops, "_run_search_pipeline", lambda *a, **k: pytest.fail("unapproved scan"))
+    monkeypatch.setattr(ops.searcher, "_run_search_pipeline", lambda *a, **k: pytest.fail("unapproved scan"))
     assert "too large" in tools.search_tool("probe", path=str(root))
     assert not panel["calls"]
 
@@ -386,6 +386,6 @@ def test_unrelated_policy_keeps_standard_search(tmp_path, monkeypatch):
     root.mkdir()
     (root / "example.txt").write_text("needle")
     ops = tools._get_file_ops()
-    monkeypatch.setattr(ops, "search_admitted", lambda *a, **k: pytest.fail("unexpected scoped search"))
+    monkeypatch.setattr(ops.searcher, "search_admitted", lambda *a, **k: pytest.fail("unexpected scoped search"))
     result = json.loads(tools.search_tool("needle", path=str(root)))
     assert result.get("total_count") == 1, result
