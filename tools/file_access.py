@@ -1,11 +1,15 @@
 """Per-invocation file tool policy. Never alter other file safety consumers."""
+import contextlib
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 
+from agent import file_safety
 from agent.file_safety import deny_key, get_nt_namespace_error, get_read_block_error, is_project_env_basename
+from hermes_cli import config_backend, config_effective, managed_scope
 from terminal_backends.workspace_paths import _expand_tilde, _host_text, _resolve_base_dir
+from tools import file_approval
 
 _TOOLS = {"read_file", "search_files", "write_file", "patch"}
 _INVALID = "Access denied: invalid or unavailable security.file_access policy."
@@ -125,36 +129,30 @@ class Policy:
         """One human decision over a fixed set; never cache or widen the grant."""
         if not (self.ask or self.local_ask):
             return None
-        from tools.file_approval import request_once
-        try:
+        with contextlib.suppress(Exception):
             if not any(self._needs_human(raw) for raw in (*trigger, *paths)):
                 return None
             targets, identities = self._snapshot(paths)
             if not targets:
                 return _DENIED
-            if refusal := request_once(operation, targets):
+            if refusal := file_approval.request_once(operation, targets):
                 return refusal
             if load_policy(self.tool, self.task_id) != self or self._snapshot(paths) != (targets, identities):
                 return "security.file_access: policy or target changed during approval."
-        except Exception:
-            return _INVALID
-        return None
+            return None
+        return _INVALID
 
 
 def load_policy(tool, task_id):
-    from hermes_cli.config_backend import ConfigBackendUnavailable
-    from hermes_cli.config_effective import load_policy_config
-    from hermes_cli.managed_scope import apply_managed_overlay
-
-    try:
-        rules = _parse(load_policy_config())
+    with contextlib.suppress(config_backend.ConfigBackendUnavailable, Exception):
+        rules = _parse(config_effective.load_policy_config())
         common = rules.get("all", {})
         local = rules.get(tool, {})
         if not common and not local:
             return None
         # Keep administrator rules outside user exemptions even when they are
         # pinned at a tool leaf rather than at all.deny or all.ask.
-        managed = _parse(apply_managed_overlay({}, strict=True)).get(tool, {})
+        managed = _parse(managed_scope.apply_managed_overlay({}, strict=True)).get(tool, {})
         root = _resolve_base_dir(task_id)
         if not isinstance(root, Path):
             raise ValueError  # a remote namespace cannot be realpath-checked here
@@ -162,13 +160,11 @@ def load_policy(tool, task_id):
                       common.get("ask", ()) + managed.get("ask", ()), local.get("deny", ()),
                       local.get("ask", ()), local.get("allow", ()),
                       tool in {"read_file", "search_files"} and "deny" not in local)
-    except (ConfigBackendUnavailable, Exception):
-        # Never pass parser diagnostics (which can include YAML values) to the model.
-        raise ValueError(_INVALID) from None
+    # Never pass parser diagnostics (which can include YAML values) to the model.
+    raise ValueError(_INVALID) from None
 
 
 def edit_refusal(tool, paths, task_id, *, operation=None):
-    from agent.file_safety import get_write_denied_error
     try:
         policy = load_policy(tool, task_id)
         if policy:
@@ -176,7 +172,7 @@ def edit_refusal(tool, paths, task_id, *, operation=None):
                 return _DENIED
             if operation:
                 for path in paths:
-                    if error := get_write_denied_error(str(policy.candidate(path).resolve())):
+                    if error := file_safety.get_write_denied_error(str(policy.candidate(path).resolve())):
                         return error
                 return policy.approve(paths, operation)
     except (OSError, ValueError, RuntimeError):

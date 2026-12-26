@@ -1120,6 +1120,17 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _patch_operation_label(shape: PatchShape, patch: str | None, path: str | None) -> str:
+    """Operation label for ``edit_refusal``: what the patch would touch, in target order."""
+    if shape is PatchShape.V4A and patch:
+        actions = [m.group(2).lower() for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
+        actions.extend(role for _ in _V4A_MOVE_HEADER_RE.finditer(patch) for role in ("move-from", "move-to"))
+        if path:
+            actions.insert(0, "path")
+        return "patch (in target order: " + ", ".join(actions) + ")"
+    return "patch replace"
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1149,13 +1160,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
     if precheck_err:
         return tool_error(precheck_err)
-    operation = "patch replace"
-    if shape is PatchShape.V4A and patch:
-        actions = [m.group(2).lower() for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
-        actions.extend(role for _ in _V4A_MOVE_HEADER_RE.finditer(patch) for role in ("move-from", "move-to"))
-        if path:
-            actions.insert(0, "path")
-        operation = "patch (in target order: " + ", ".join(actions) + ")"
+    operation = _patch_operation_label(shape, patch, path)
     if refusal := edit_refusal("patch", _paths_to_check, task_id, operation=operation):
         return tool_error(refusal)
     try:
@@ -1315,12 +1320,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             elif target == "content" and output_mode == "content":
                 result_dict["matches"] = result.to_dict().get("matches", [])
 
-        if omitted and policy:
-            result_dict["_omitted"] = f"{omitted} result(s) omitted by security.file_access."
-        elif omitted:
-            result_dict["_omitted"] = (
-                f"{omitted} result(s) omitted because they target credential, "
-                "token, cache, or secret-bearing environment files.")
+        _add_omitted_note(result_dict, omitted, policy)
 
         # No early return on a cached miss — same rationale as the read path.
         _search_err = result_dict.get("error") or ""
@@ -1347,6 +1347,16 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
+
+
+def _add_omitted_note(result_dict: dict, omitted: int, policy) -> None:
+    """Explain dropped results: policy admission vs secret-file filtering."""
+    if omitted and policy:
+        result_dict["_omitted"] = f"{omitted} result(s) omitted by security.file_access."
+    elif omitted:
+        result_dict["_omitted"] = (
+            f"{omitted} result(s) omitted because they target credential, "
+            "token, cache, or secret-bearing environment files.")
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,
