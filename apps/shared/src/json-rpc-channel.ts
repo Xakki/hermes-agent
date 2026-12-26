@@ -137,6 +137,8 @@ export interface JsonRpcRequestChannelOptions {
   heartbeatIntervalMs?: number
   /** Called when the heartbeat deadline passes or a heartbeat send throws; the owner drops the transport. */
   onHeartbeatFailure?: (error: Error) => void
+  /** Correlated replies (including RPC errors) and local deadlines only; never pongs, aborts or disconnects. */
+  onRpcOutcome?: (method: string, elapsedMs: number, outcome: 'reply' | 'timeout') => void
   /** Decoded `event` notification. */
   onEvent?: (event: GatewayEvent) => void
   /**
@@ -235,6 +237,7 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  report?: (outcome: 'reply' | 'timeout') => void
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
@@ -337,6 +340,7 @@ export class JsonRpcRequestChannel {
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
+      | 'onRpcOutcome'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
       | 'userDevice'
@@ -350,6 +354,7 @@ export class JsonRpcRequestChannel {
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
+      | 'onRpcOutcome'
       | 'onUncorrelatedError'
       | 'onUnhandledRequest'
       | 'userDevice'
@@ -369,6 +374,7 @@ export class JsonRpcRequestChannel {
       onCapabilitiesChange: options.onCapabilitiesChange,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
+      onRpcOutcome: options.onRpcOutcome,
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
       onUnhandledRequest: options.onUnhandledRequest,
@@ -519,6 +525,17 @@ export class JsonRpcRequestChannel {
         }
       }
 
+      const report = this.options.onRpcOutcome
+
+      if (report) {
+        const startedAt = performance.now()
+        pending.report = outcome => {
+          if (this.transport === transport) {
+            report(method, Math.round(performance.now() - startedAt), outcome)
+          }
+        }
+      }
+
       if (timeoutMs > 0) {
         pending.timer = setTimeout(() => {
           if (this.pending.delete(id)) {
@@ -528,6 +545,7 @@ export class JsonRpcRequestChannel {
             // or a per-call override — e.g. /compress opts into 120s.
             const seconds = Math.round(timeoutMs / 1000)
             reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
+            pending.report?.('timeout')
           }
         }, timeoutMs)
 
@@ -709,6 +727,7 @@ export class JsonRpcRequestChannel {
     if (!call) { return }
     this.recordLiveness()
     this.clearPending(id)
+    call.report?.('reply')
 
     if (frame.error) {
       call.reject(jsonRpcErrorFromFrame(frame.error))

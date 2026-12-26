@@ -134,7 +134,7 @@ export class GatewayClient extends EventEmitter {
   private sidecarWs: WebSocket | null = null
   private attachUrl: null | string = null
   private sidecarUrl: null | string = null
-  private logs = new CircularBuffer<string>(MAX_GATEWAY_LOG_LINES)
+  private logs = new CircularBuffer<{ at: number; line: string }>(MAX_GATEWAY_LOG_LINES)
   // Request ids, pending map, timeouts, error mapping and the gateway.ping
   // heartbeat are shared with the desktop/web WebSocket client; this class
   // only owns the two transports (child stdio, attached socket) and the
@@ -147,6 +147,7 @@ export class GatewayClient extends EventEmitter {
   private bufferedRequests: ServerRequest[] = []
   private pendingExit: number | null | undefined
   private ready = false
+  private rpcDelay: { method: string; elapsedMs: number } | 'stalled' | null = null
   private readyTimer: ReturnType<typeof setTimeout> | null = null
   private subscribed = false
   private drainGeneration = 0
@@ -185,6 +186,7 @@ export class GatewayClient extends EventEmitter {
       heartbeatLiveness: 'any-inbound',
       onEvent: ev => this.publishWire(ev as AnyGatewayEvent),
       onHeartbeatFailure: () => this.onHeartbeatFailure(),
+      onRpcOutcome: (method, elapsedMs, outcome) => this.recordRpcProgress(method, elapsedMs, outcome),
       onRequestHandlerError: (error, req) =>
         this.pushLog(`[protocol] server request handler crashed: ${req.method} (${error.message})`),
       onUncorrelatedError: error => this.pushLog(`[protocol] error frame with no request id: ${error.code ?? 'none'} ${error.message}`),
@@ -396,6 +398,7 @@ export class GatewayClient extends EventEmitter {
   }
 
   private resetStartupState() {
+    this.rpcDelay = null
     // Reject any in-flight RPCs left over from the previous transport
     // before we swap. Otherwise the old transport's stale exit/close
     // handlers (now identity-gated to ignore unrelated transports)
@@ -796,8 +799,27 @@ export class GatewayClient extends EventEmitter {
     this.startLocalGateway()
   }
 
+  // A pong can bypass the request dispatcher. Two distinct expired methods without a reply
+  // are evidence of stalled progress, not a reason to interrupt the transport or retry work.
+  private recordRpcProgress(method: string, elapsedMs: number, outcome: 'reply' | 'timeout') {
+    if (!this.ready || this.disposed || method === 'gateway.ping' || method === 'client.capabilities') { return }
+
+    const previous = this.rpcDelay
+    const name = /^[a-zA-Z0-9._-]{1,80}$/.test(method) ? method : 'unknown'
+
+    if (outcome === 'reply') {
+      this.rpcDelay = null
+      if (previous === 'stalled') { this.pushLog(`[protocol] RPC progress resumed: ${name} ${elapsedMs}ms`) }
+    } else if (!previous) {
+      this.rpcDelay = { method: name, elapsedMs }
+    } else if (previous !== 'stalled' && previous.method !== name) {
+      this.rpcDelay = 'stalled'
+      this.pushLog(`[protocol] RPC stalled: ${previous.method} ${previous.elapsedMs}ms, ${name} ${elapsedMs}ms`)
+    }
+  }
+
   private pushLog(line: string) {
-    this.logs.push(truncateLine(line))
+    this.logs.push({ at: Date.now(), line: truncateLine(line) })
   }
 
   /** Record a client-side diagnostic line in the /logs tail (raw wire text the UI replaced with plain copy). */
@@ -867,8 +889,11 @@ export class GatewayClient extends EventEmitter {
     })
   }
 
-  getLogTail(limit = 20): string {
-    return this.logs.tail(Math.max(1, limit)).join('\n')
+  getLogTail(limit = 20, { timestamps = false } = {}): string {
+    return this.logs
+      .tail(Math.max(1, limit))
+      .map(({ at, line }) => (timestamps ? `${new Date(at).toISOString()} ${line}` : line))
+      .join('\n')
   }
 
   private async ensureAttachedWebSocket(method: string): Promise<WebSocket> {
@@ -1023,6 +1048,7 @@ export class GatewayClient extends EventEmitter {
   }
 
   kill(reason = 'requested') {
+    this.rpcDelay = null
     this.disposed = true
     this.localGeneration++
     this.clearReconnect()
