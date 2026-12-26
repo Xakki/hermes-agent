@@ -1071,6 +1071,55 @@ file_read_max_chars: 30000
 
 The agent also deduplicates file reads automatically — if the same file region is read twice and the file hasn't changed, a lightweight stub is returned instead of re-sending the content. This resets on context compression so the agent can re-read files after their content is summarized away.
 
+### Per-tool file access
+
+`security.file_access` is optional. Omitting it keeps the built-in checks. For example:
+
+```yaml
+security:
+  file_access:
+    all:
+      deny: ["private/**"]
+      ask: ["finance/**"]
+    read_file:
+      ask: ["docs/**"]
+      allow: ["docs/public/**"]
+    search_files:
+      deny: [".env*", "*.key"]
+    write_file:
+      ask: ["*"]
+      allow: ["notes/**"]
+    patch:
+      deny: ["generated/**"]
+```
+
+A bare pattern matches a basename anywhere. Paths with `/` start at the task workspace,
+`/` at the filesystem root, and `~/` at the task home. `*` and `?` stay inside a segment;
+`**` as a full segment matches zero or more segments. Both the named and resolved paths
+must qualify. `allow` is an exception to that tool's own `deny` and `ask` patterns,
+not an allowlist. It never exempts a path from `all.deny`, `all.ask`, administrator
+rules, or mandatory safety checks. Denied targets cannot be approved.
+
+`ask` requires a fresh, one-operation human decision for the named targets. No file
+contents, replacement text, or search expression are included in the prompt. Gateway
+children use the native notification channel; CLI children can use their active parent
+turn's panel. If the channel is absent, disconnected, or times out, access is refused.
+Auto-approval and remembered grants do not count. A change in the policy or resolved
+targets while waiting invalidates the decision.
+
+Search enumerates eligible names first. If approval is required, a single prompt covers
+the concrete set before any content scan (for name-only searches, before returning the
+page). A prompt exceeding 32 targets or 1,800 display characters is refused, not clipped
+or split. Narrow the root or glob in that case. These bounds apply only to prompts.
+
+For reads and searches, a tool's explicit `deny` list **replaces** the built-in project
+environment filename list. `deny: []` removes that list for this tool only. Keep the key
+absent to retain the built-in list. Hermes credential guards, masking, mandatory write
+checks and administrator settings still apply. Invalid policy blocks these four tools.
+Configured rules require verifiable host paths. Scoped content searches need ripgrep;
+if enumeration exceeds 4,096 candidates, narrow the root. This is not a sandbox and
+does not change terminal or other tools' policies.
+
 ## Tool Output Truncation Limits
 
 Three related caps control how much raw output a tool can return before Hermes truncates it:

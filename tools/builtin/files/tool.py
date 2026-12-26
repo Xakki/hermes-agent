@@ -32,6 +32,7 @@ from tools.builtin.files.models import (
     normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
+from tools.file_access import edit_refusal, load_policy
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
@@ -258,7 +259,7 @@ def _resolved_match_path(path: str, task_id: str) -> str:
         return path
 
 
-def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
+def _filter_read_blocked_search_results(result, task_id: str = "default", *, policy=None) -> int:
     """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
 
     Each path is resolved against the task cwd first (search backends may
@@ -268,7 +269,8 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
+        refusal = policy.refusal(path) if policy else get_read_block_error(_resolved_match_path(path, task_id))
+        if refusal:
             omitted += 1
             return False
         return True
@@ -660,12 +662,17 @@ def _read_device_base(path: str, task_id: str) -> tuple[Path | PurePosixPath | N
         return None, True
 
 
-def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
+def _denied_or_directory_listing(resolved, task_id: str, *, policy=None, raw=None) -> str | None:
     """The denylist refusal for a read, else a host directory's listing (``ls -la``), else None.
     The denylist runs first so a protected directory is never listed."""
-    block_error = get_read_block_error(str(resolved))
+    block_error = policy.refusal(raw) if policy else get_read_block_error(str(resolved))
     if block_error:
         return tool_error(block_error)
+    if policy:
+        if refusal := policy.approve([raw], "read_file"):
+            return tool_error(refusal)
+        if policy.candidate(raw).resolve() != resolved:
+            return tool_error("security.file_access: read target changed.")
     if _file_ops_uses_host_paths(_get_file_ops(task_id)) and os.path.isdir(resolved):
         cell = is_programmatic_read()  # a cell gets every entry; the model's table keeps to the read budget
         listing = directory_listing(str(resolved), structured=cell, max_chars=None if cell else _get_max_read_chars())
@@ -719,7 +726,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # credential stores). Runs BEFORE document extraction so a
         # protected SQLite store (state.db) cannot be read through the extractor. Pass the RESOLVED path: the denylist's own
         # resolve() uses the process cwd and would miss a relative "auth.json".
-        refused_or_listed = _denied_or_directory_listing(_resolved, task_id)
+        policy = load_policy("read_file", task_id)
+        refused_or_listed = _denied_or_directory_listing(_resolved, task_id, policy=policy, raw=path)
         if refused_or_listed is not None:
             return refused_or_listed
 
@@ -859,6 +867,8 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
             None if cross_profile else _check_cross_profile_path(p, task_id))
         if err:
             return err
+    if refusal := edit_refusal("patch", paths, task_id):
+        return refusal
     for p in content_paths:
         err = _check_binary_document_write(p, task_id)
         if err:
@@ -1014,6 +1024,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     """
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
+           or edit_refusal("write_file", [path], task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
            or _check_approval_required_write([path], task_id)
@@ -1024,6 +1035,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
                "file contents before writing.")
     if err:
         return tool_error(err)
+    if refusal := edit_refusal("write_file", [path], task_id, operation="write_file"):
+        return tool_error(refusal)
     try:
         # Resolution failure falls back to the legacy unlocked path (the write
         # still proceeds; the per-task staleness check still runs).
@@ -1107,6 +1120,17 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _patch_operation_label(shape: PatchShape, patch: str | None, path: str | None) -> str:
+    """Operation label for ``edit_refusal``: what the patch would touch, in target order."""
+    if shape is PatchShape.V4A and patch:
+        actions = [m.group(2).lower() for m in _V4A_SINGLE_HEADER_RE.finditer(patch)]
+        actions.extend(role for _ in _V4A_MOVE_HEADER_RE.finditer(patch) for role in ("move-from", "move-to"))
+        if path:
+            actions.insert(0, "path")
+        return "patch (in target order: " + ", ".join(actions) + ")"
+    return "patch replace"
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1136,6 +1160,9 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
     if precheck_err:
         return tool_error(precheck_err)
+    operation = _patch_operation_label(shape, patch, path)
+    if refusal := edit_refusal("patch", _paths_to_check, task_id, operation=operation):
+        return tool_error(refusal)
     try:
         # Lock paths in sorted, deduplicated order so concurrent callers with
         # overlapping multi-file patches can't deadlock (every caller locks in
@@ -1257,7 +1284,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             # path is itself denylisted (that error wins).
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
-        block_error = get_read_block_error(resolved_search_path)
+        policy = load_policy("search_files", task_id)
+        block_error = None if policy else get_read_block_error(resolved_search_path)
         if block_error:
             return tool_error(block_error)
 
@@ -1267,10 +1295,16 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if cached_search_nf is not None:
             return cached_search_nf
 
-        result = _get_file_ops(task_id).search(
-            pattern=pattern, path=path, target=target, file_glob=file_glob,
-            limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        omitted = _filter_read_blocked_search_results(result, task_id)
+        ops = _get_file_ops(task_id)
+        if policy:
+            if not _file_ops_uses_host_paths(ops):
+                return tool_error("Cannot verify security.file_access on this backend.")
+            result = ops.searcher.search_admitted(policy, pattern, path, target, file_glob, limit, offset,
+                                                  output_mode, context, order)
+        else:
+            result = ops.search(pattern=pattern, path=path, target=target, file_glob=file_glob,
+                                limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
+        omitted = _filter_read_blocked_search_results(result, task_id, policy=policy)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 m.content = redact_sensitive_text(
@@ -1286,10 +1320,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             elif target == "content" and output_mode == "content":
                 result_dict["matches"] = result.to_dict().get("matches", [])
 
-        if omitted:
-            result_dict["_omitted"] = (
-                f"{omitted} result(s) omitted because they target credential, "
-                "token, cache, or secret-bearing environment files.")
+        _add_omitted_note(result_dict, omitted, policy)
 
         # No early return on a cached miss — same rationale as the read path.
         _search_err = result_dict.get("error") or ""
@@ -1309,13 +1340,23 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                 f"Results truncated. Use offset={offset + limit} to see more, "
                 "or narrow with a more specific pattern or file_glob."
             )
-        elif target == "content" and offset == 0 and not is_programmatic_read():
+        elif not policy and target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
                                   task_id=task_id)
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
+
+
+def _add_omitted_note(result_dict: dict, omitted: int, policy) -> None:
+    """Explain dropped results: policy admission vs secret-file filtering."""
+    if omitted and policy:
+        result_dict["_omitted"] = f"{omitted} result(s) omitted by security.file_access."
+    elif omitted:
+        result_dict["_omitted"] = (
+            f"{omitted} result(s) omitted because they target credential, "
+            "token, cache, or secret-bearing environment files.")
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,

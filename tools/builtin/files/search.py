@@ -1308,7 +1308,8 @@ class Searcher:
             skipped_paths=_extract_unreadable_paths("\n".join(diagnostics)))
 
     def _search_files_rg(self, pattern: str, path: str | list[str], limit: int, offset: int,
-                         order: str = "discovery", rg_executable: Optional[str] = None) -> SearchResult:
+                         order: str = "discovery", rg_executable: Optional[str] = None, *,
+                         content_candidates: bool = False) -> SearchResult:
         """File-name search via ``rg --files`` (respects .gitignore, skips hidden dirs,
         parallel walk). Discovery order stays bounded and fast; exact modification-time
         ordering is explicit because it scans globally."""
@@ -1349,7 +1350,8 @@ class Searcher:
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
-        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern)}"
+        glob_arg = f" -g {self.shell.quote(pattern if content_candidates else glob_pattern)}" if pattern or not content_candidates else ""
+        rg_cmd = (f"{rg} --files{sort_arg}{glob_arg}"
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
@@ -1463,9 +1465,65 @@ class Searcher:
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
         return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
 
+
+    def search_admitted(self, policy, pattern, path, target, file_glob, limit, offset, output_mode, context, order):
+        """Only pass admitted regular files to the content engine, never directories."""
+        root = policy.candidate(path)
+        if refusal := policy.refusal(path):
+            return SearchResult(error=refusal)
+        if target == "files":
+            page = self.search(pattern=pattern, path=path, target=target, limit=limit, offset=offset, order=order)
+            names = [name for name in page.files if not policy.refusal(name)]
+            if names and (refusal := policy.approve(names, "search_files names", trigger=[path])):
+                return SearchResult(error=refusal)
+            return page
+        if root.is_file():
+            candidates = SearchResult(files=[str(root)])
+        else:
+            # Keep rg's default ignore semantics. A positive '*' glob would override them.
+            candidates = self._search_files_rg(file_glob or "", [str(root)], 4096, 0, content_candidates=True)
+        if candidates.error:
+            return candidates
+        result = SearchResult(warning=candidates.warning)
+        paths = []
+        for name in candidates.files:
+            entry = Path(name)
+            if not entry.is_absolute() or not entry.is_relative_to(root) or policy.refusal(name):
+                continue
+            if entry.is_file():
+                paths.append(name)
+        if paths and (refusal := policy.approve(paths, "search_files content", trigger=[path])):
+            return SearchResult(error=refusal)
+        paths = [str(Path(name).resolve()) for name in paths]
+        for start in range(0, len(paths), 64):
+            if not all(Path(name).is_file() for name in paths[start:start + 64]):
+                return SearchResult(error="security.file_access: search target changed.")
+            # Count mode paginates files, not the sum of their matching lines.
+            batch_offset = 0 if output_mode == "count" else offset
+            page = self._search_with_rg(pattern, str(root), None, limit + offset - batch_offset,
+                                        batch_offset, output_mode, context,
+                                        admitted=paths[start:start + 64])
+            if page.error:
+                return page
+            result.matches.extend(page.matches)
+            result.files.extend(page.files)
+            if output_mode == "count":
+                result.counts.update(list(page.counts.items())[offset:])
+            result.warning = page.warning or result.warning
+            result.total_count += page.total_count
+            consumed = len(page.counts) if output_mode == "count" else page.total_count
+            limit -= len(page.matches) + len(page.files) + max(0, len(page.counts) - offset)
+            offset = max(0, offset - consumed)
+            if page.truncated or limit <= 0:
+                result.truncated = page.truncated or start + 64 < len(paths)
+                break
+        if candidates.truncated:
+            result.warning = "Candidate enumeration incomplete; narrow the search root."
+        return result
+
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,
-                        rg_executable: Optional[str] = None) -> SearchResult:
+                        rg_executable: Optional[str] = None, *, admitted: list[str] | None = None) -> SearchResult:
         """Search using ripgrep."""
         rg_executable = rg_executable or self.shell.resolve_command("rg")
         if not rg_executable:
@@ -1492,7 +1550,7 @@ class Searcher:
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
         cmd_parts.extend(["-e", self.shell.quote(pattern, translate_path=False), "--"])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
-        cmd_parts.append(self.shell.quote_native(path))
+        cmd_parts.extend(self.shell.quote_native(item) for item in ([path] if admitted is None else admitted))
         ml_note = (
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."

@@ -99,12 +99,28 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
 
 
-def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+def _effective(raw: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
     expanded = _config._expand_env_vars(raw)
-    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
+    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {}, strict=strict)
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
+
+
+@one_override_scope_per_read
+def load_policy_config() -> dict[str, Any]:
+    """Fresh effective policy: never recover stale data or silently lose a managed overlay."""
+    from agent.safe_worker_policy import worker_config_snapshot
+
+    raw = worker_config_snapshot()
+    if raw is None and not user_config_ignored():
+        try:
+            raw = read_config_doc(_config.get_config_path())
+        except FileNotFoundError:
+            raw = None
+    if raw is not None and not isinstance(raw, dict):
+        raise TypeError("config.yaml root is not a mapping")
+    return _effective(raw or {}, strict=True)
 
 
 def _recover_user_raw(
