@@ -431,6 +431,21 @@ class SessionTitlesConfigMixin:
         generation: int = row["cwd_generation"]
         return generation
 
+    def initialize_git_metadata(
+        self, session_id: SessionId, cwd: str, git_branch: Optional[str], git_repo_root: Optional[str],
+    ) -> bool:
+        branch = (git_branch or "").strip() or None
+        root = (git_repo_root or "").strip() or None
+        if not session_id or not cwd or not (branch or root):
+            return False
+        row = self._table(self._backend.scope).get(session_id)
+        if (row is None or row["cwd"] != cwd or row["cwd_generation"] != 0
+                or row.get("profile_name") not in (None, self._backend.owner_profile)
+                or row["git_branch"] or row["git_repo_root"]):
+            return False
+        row.update(cwd_generation=1, git_branch=branch, git_repo_root=root)
+        return True
+
     def publish_git_metadata(
         self,
         session_id: SessionId,
