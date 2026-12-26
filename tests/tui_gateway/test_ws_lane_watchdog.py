@@ -130,6 +130,56 @@ async def test_wedged_serial_handler_triggers_reader_park_watchdog(rig, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_serial_chain_stays_bounded_behind_a_wedged_head(rig, monkeypatch):
+    """Serial frames must not pile up as unbounded chained tasks behind a wedged head: live chained
+    dispatches cap at ``_WS_DISPATCH_QUEUE_MAX`` and the dispatcher parks past that (watchdog-bounded),
+    so the backlog stays bounded and the wedged lane is still detected and torn down."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_DISPATCH_QUEUE_MAX", 4)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.1, raising=False)
+
+    built = []
+
+    class Recorded(ws_mod._WSDispatchLanes):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(ws_mod, "_WSDispatchLanes", Recorded)
+
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = resume_started = asyncio.Event()
+
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("stuck-42", "session.resume"))
+        await asyncio.wait_for(resume_started.wait(), timeout=2.0)
+
+        # A serial flood far past the bound: the chained dispatches must cap, not grow with the flood.
+        for idx in range(ws_mod._WS_DISPATCH_QUEUE_MAX + 6):
+            sock.inbound.put_nowait(rpc(f"poll-{idx}", "session.info"))
+
+        chain_peak = 0
+        deadline = asyncio.get_running_loop().time() + 2.0
+        while not task.done():
+            if built:
+                chain_peak = max(chain_peak, len(built[0].serial_tasks))
+            if asyncio.get_running_loop().time() > deadline:
+                pytest.fail("handle_ws stayed wedged; the serial chain grew past its bound")
+            await asyncio.sleep(0.005)
+        await asyncio.gather(task, return_exceptions=True)
+
+        assert chain_peak <= ws_mod._WS_DISPATCH_QUEUE_MAX, chain_peak
+        assert sock.close_codes == [1011], sock.close_codes
+        assert "cancelled:stuck-42" in log, log
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_wedged_concurrent_reads_trigger_reader_park_watchdog(rig, monkeypatch, caplog):
     """When concurrent reads hang and exhaust ``read_admission``, the watchdog closes with 1011
     and cancels the hung read tasks so ``handle_ws`` teardown completes."""
