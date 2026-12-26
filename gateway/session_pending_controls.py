@@ -9,6 +9,7 @@ import time
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.gateway_wait import observe_gateway_wait_start
 from tools.connectors.effects import redact_effect
 
 
@@ -77,7 +78,27 @@ class PendingControls:
             prompt.update(_stamps(created_at, deadline_at))
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
+            if timeout_s is not None:
+                observe_gateway_wait_start(route, prompt_id, lambda deadline_ms:
+                    self._project_approval_deadline(session_id, prompt, deadline_ms))
             return deepcopy(prompt)
+
+    def _project_approval_deadline(self, session_id, prompt, deadline_ms):
+        prompt_id = prompt['prompt_id']
+        with self.events.lock:
+            current = self.pending.get(prompt_id)
+            if current is None or current[1] is not prompt or 'deadline_ms' in prompt:
+                return
+            prompt['deadline_ms'] = deadline_ms
+            self.events.publish(session_id, {'prompt_id': prompt_id, 'deadline_ms': deadline_ms,
+                'execution_generation': prompt['execution_generation']}, event_type='approval.deadline')
+
+    def project_remote_approval_deadline(self, session_id, generation, prompt_id, deadline_ms):
+        with self.events.lock:
+            saved = self.pending.get(prompt_id)
+            if (saved is not None and prompt_id in self.remote_responders and saved[1]['kind'] == 'approval'
+                    and saved[1]['execution_generation'] == generation):
+                self._project_approval_deadline(session_id, saved[1], deadline_ms)
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None, created_at=None, deadline_at=None):
         """Publish one clarify prompt; returns a copy of what viewers were sent (stamps as ``register``)."""

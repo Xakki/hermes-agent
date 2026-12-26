@@ -3336,6 +3336,7 @@ export interface ClarifyLockParams {
   request_id: string
   question_id: string
   answer?: unknown
+  option_id?: string | null
   profile?: string | null
 }
 /** ``remaining`` lists the qids still unanswered; the lock that empties it resolves the request. ``expired``: the wait already ended (timeout / cancel) — not an error. */
@@ -5801,6 +5802,7 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  deadline_ms?: number | null
   created_at?: number | null
   deadline_at?: number | null
   remaining_s?: number | null
@@ -6245,6 +6247,8 @@ export interface ClarifyRequestParams {
   session_id: string
   questions: ClarifyQuestion[]
   answers?: Record<string, string | null> | null
+  deadline_ms?: number | null
+  timeout_choices?: Record<string, ClarifyTimeoutChoice> | null
   owner?: string | null
 }
 export interface ClarifyQuestion {
@@ -6252,6 +6256,11 @@ export interface ClarifyQuestion {
   question: string
   choices?: string[] | null
   multi_select?: boolean
+  option_ids?: string[] | null
+}
+export interface ClarifyTimeoutChoice {
+  option_id: string
+  label: string
 }
 /** ``{answers}`` for the whole set (early locks go through the ``clarify.lock`` RPC); a response without ``answers`` is cancel-all. ``outcome`` (optional): how the viewer's own panel ended, as main's classic CLI reports it (``timed_out`` keeps the answers locked before its deadline). */
 export interface ClarifyResult {
@@ -6322,6 +6331,7 @@ export interface SetupBuildAnswer {
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
+  deadline_ms?: number | null
   command?: string
   description?: string
   choices?: ApprovalChoice[]
@@ -6556,10 +6566,21 @@ export interface ConnectionUpdatePayload {
 }
 /** ``tools/connectors/contract.py::Actor``. */
 export type ConnectionActor = 'user' | 'backend_watcher' | 'clock'
+export interface RequestDeadlinePayload {
+  id: string
+  method: string
+  deadline_ms: number
+}
 export interface RequestCancelPayload {
   id: string
   method: string
   reason: string
+  clarify_decisions?: Record<string, ClarifyDecision> | null
+}
+export interface ClarifyDecision {
+  option_id: string
+  label: string
+  origin: 'manual' | 'timeout'
 }
 export interface DisplayStatusPayload {
   profile: string
@@ -8288,6 +8309,8 @@ export interface BackendGatewayEventMap {
   'reasoning.delta': StreamDeltaPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
+  /** Display deadline for an open native server request. */
+  'request.deadline': RequestDeadlinePayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
   /** Persisted goal / loop / heartbeat state changed. */
@@ -8406,6 +8429,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reasoning.available',
   'reasoning.delta',
   'request.cancel',
+  'request.deadline',
   'review.summary',
   'session.control.update',
   'session.info',
