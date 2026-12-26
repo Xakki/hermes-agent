@@ -50,9 +50,8 @@ def _tui_unsaved_cause(path: Optional[str]) -> Optional[str]:
 
 def _print_tui_exit_summary(session_id: Optional[str], active_session_file: Optional[str] = None) -> None:
     """Print a shell-visible epilogue after TUI exits."""
-    from hermes_cli.main import _resolve_last_session
     active = _read_tui_active_session_file(active_session_file)
-    target = active or session_id or _resolve_last_session(source="tui")
+    target = active or session_id
     if not target:
         return
     from hermes_cli.chat_launch import print_exit_summary
