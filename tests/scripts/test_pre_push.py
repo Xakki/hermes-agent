@@ -210,6 +210,83 @@ def test_from_stdin_checks_actual_push_range_using_remote_sha(tmp_path):
     assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == parent_sha
 
 
+@pytest.mark.parametrize("remote", ["origin", "publish"])
+def test_feature_push_after_main_merge_checks_only_feature_delta(tmp_path, monkeypatch, capsys, remote):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-qm", "checker")
+    start = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-qb", "topic")
+    (repo / "feature.py").write_text("value = 1\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-qm", "published feature")
+    old = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "pkg/a.py").write_text("value = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-qam", "upstream")
+    merged = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "topic")
+    _git(repo, "merge", "-q", "--no-edit", "main")
+    tip = _git(repo, "rev-parse", "HEAD")
+    # The tracking branch has moved ahead, and neither a local namesake nor another
+    # remote is authoritative for this destination.
+    ahead = _git(repo, "commit-tree", "main^{tree}", "-p", merged, "-m", "later")
+    _git(repo, "update-ref", f"refs/remotes/{remote}/main", ahead)
+    _git(repo, "branch", f"{remote}/main", start)
+    if remote != "origin":
+        _git(repo, "update-ref", "refs/remotes/origin/main", start)
+    args = ["--repo", str(repo), "--from-stdin", "--dry-run"]
+    if remote != "origin":
+        args.extend(["--remote", remote])
+    zero = "0" * 40
+    update = f"HEAD {tip} refs/heads/topic {old}\n"
+    refs = (
+        f"(delete) {zero} refs/heads/gone {old}\nHEAD {tip} refs/heads/same {tip}\n"
+        f"{update}HEAD {tip} refs/heads/main {old}\n"
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(refs))
+    plans = []
+
+    def record_plan(_repo, paths, base, _head):
+        plans.append((base, paths))
+        return [], []
+
+    monkeypatch.setattr(pre_push, "plan_checks", record_plan)
+    assert pre_push.main(args) == 0
+    assert plans == [(merged, ["feature.py"]), (old, ["pkg/a.py"])]
+
+    _git(repo, "checkout", "-q", "main")
+    for options, expected in (([], merged), (["--base", start], start)):
+        monkeypatch.setattr("sys.stdin", io.StringIO(update))
+        assert pre_push.main(args + options) == 0
+        assert f"--base {expected} --commit {tip}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tracking", ["missing", "unrelated", "tip", "same-tree", "rewind"])
+def test_feature_update_cannot_hide_removed_changes(tmp_path, monkeypatch, capsys, tracking):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-qm", "checker")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "feature.py").write_text("value = 1\n", encoding="utf-8")
+    _git(repo, "add", "feature.py")
+    _git(repo, "commit", "-qm", "published feature")
+    old = _git(repo, "rev-parse", "HEAD")
+    tip = _git(repo, "commit-tree", f"{base}^{{tree}}", "-p", old, "-m", "drop feature")
+    if tracking == "rewind":
+        tip = base
+        _git(repo, "update-ref", "refs/remotes/origin/main", tip)
+    elif tracking != "missing":
+        unrelated = _git(repo, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+        main = {"unrelated": unrelated, "tip": tip, "same-tree": base}[tracking]
+        _git(repo, "update-ref", "refs/remotes/origin/main", main)
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"topic {tip} refs/heads/topic {old}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin", "--dry-run"]) == 0
+    assert f"--base {old} --commit {tip}" in capsys.readouterr().out
+
+
 def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")

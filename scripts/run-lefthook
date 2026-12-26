@@ -46,4 +46,8 @@ if [ -z "$found" ]; then
     echo "git hooks skipped: lefthook is not installed (run pnpm install at the repo root)" >&2
     exit 0
 fi
+# Keep git's remote name as data: Lefthook substitutes {1} directly into shell code.
+if [ "$1" = run ] && [ "$2" = pre-push ]; then
+    export __HERMES_GIT_PUSH_REMOTE="$3"
+fi
 exec "$found" "$@"
