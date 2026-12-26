@@ -567,6 +567,9 @@ class CLIChatTurnMixin:
         _author = getattr(self, "_single_query_turn_author", None)
         _author_kwargs = ({"turn_author": _author}
                           if _author is not None and _accepts_keyword(self.agent.run_conversation, "turn_author") else {})
+        from tools.file_approval import bind_panel, release_panel
+        from tools.terminal_tool import _get_approval_callback
+        file_panel_token = bind_panel(_get_approval_callback())
         try:
             from agent.notification_presentation import notification_turn
             muted = getattr(turn, "mute_notification_reply", False)
@@ -598,6 +601,7 @@ class CLIChatTurnMixin:
                 "completed": False, "failed": True, "error": _summary,
             }
         finally:
+            release_panel(file_panel_token)
             _unadmitted = (turn.result or {}).get("admitted") is False
             if _unadmitted:  # refused before the submit: the resend still owes the notes
                 for _note_attr, _note in _taken_notes.items():
