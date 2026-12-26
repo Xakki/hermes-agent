@@ -7,6 +7,8 @@ allowlist runs after. Session state stays in ``approval.gate`` and is read
 through it at call time.
 """
 
+from dataclasses import dataclass
+from enum import Enum
 import fnmatch
 import logging
 import re
@@ -42,9 +44,33 @@ def _match_user_deny_rule(command: str) -> str | None:
         deny_patterns = approvals.get("deny") or []
     except Exception:
         return _POLICY_UNVERIFIED_DESCRIPTION
-    globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]
+    result = _scan_user_deny(command, [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()])
+    return _PARSER_LIMIT_DESCRIPTION if result.state is DenyState.INCOMPLETE else result.pattern
+
+
+class DenyState(Enum):
+    CLEAR = "clear"
+    MATCH = "match"
+    INCOMPLETE = "incomplete"
+    READ_ERROR = "read_error"
+
+
+@dataclass(frozen=True)
+class DenyPolicyEvidence:
+    state: DenyState
+    pattern: str | None = None
+
+
+def native_deny_evidence(command: str, rules: list[str] | None) -> DenyPolicyEvidence:
+    """Classify a command only from a successfully read, validated deny policy."""
+    if rules is None:
+        return DenyPolicyEvidence(DenyState.READ_ERROR)
+    return _scan_user_deny(command, rules)
+
+
+def _scan_user_deny(command: str, globs: list[str]) -> DenyPolicyEvidence:
     if not globs:
-        return None
+        return DenyPolicyEvidence(DenyState.CLEAR)
     # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
     # equal budget) and the deny projections. Each gets its own budget: sharing one left the projections
     # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
@@ -59,10 +85,10 @@ def _match_user_deny_rule(command: str) -> str | None:
                     candidate = command_variant.lower().strip()
                     for pattern in globs:
                         if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                            return pattern
+                            return DenyPolicyEvidence(DenyState.MATCH, pattern)
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
-        return _PARSER_LIMIT_DESCRIPTION
-    return _PARSER_LIMIT_DESCRIPTION if capped else None
+        return DenyPolicyEvidence(DenyState.INCOMPLETE)
+    return DenyPolicyEvidence(DenyState.INCOMPLETE if capped else DenyState.CLEAR)
 
 
 def _user_deny_block_result(pattern: str) -> dict:

@@ -5794,6 +5794,7 @@ export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
   prompt_id: string
   execution_generation: number
+  detached?: true | null
   choices: string[]
   command?: string | null
   description?: string | null
