@@ -28,7 +28,12 @@ from approval.human_wait import activity_heartbeat, human_wait_window
 from hermes_cli.pre_tool_provenance import PreToolEvidence, PreToolState
 
 if TYPE_CHECKING:
+    from typing import TypedDict
+
     from approval.notify_lease import NotifyLease
+
+    class _PollKwargs(TypedDict, total=False):
+        deadline: float
 
 logger = logging.getLogger("approval.gate")
 
@@ -368,7 +373,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
-        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, deadline=entry.deadline,
+        poll_kwargs: _PollKwargs = {}
+        if entry.deadline is not None:
+            poll_kwargs["deadline"] = entry.deadline
+        state = _poll_event(entry.event, session_key, timeout_s=timeout_s, **poll_kwargs,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)
         if state == "interrupted":
