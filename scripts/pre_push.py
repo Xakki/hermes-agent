@@ -20,6 +20,7 @@ import argparse
 import ast
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -536,20 +537,58 @@ def plan_checks(
 
 def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(
+    if os.name != "posix":
+        proc = subprocess.run(
+            list(job.argv),
+            cwd=job.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=300,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
+    proc = subprocess.Popen(
         list(job.argv),
         cwd=job.cwd,
         env=env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
-        timeout=300,
-        check=False,
+        # detached-spawn: ok — awaited; the 300 s timeout kills the job's own group
+        start_new_session=True,
     )
+    # start_new_session made the child its own group leader, so its PID is the group id;
+    # captured before anything can reap the child, it cannot go stale before the kill.
+    pgid = proc.pid
+    try:
+        stdout_raw, stderr_raw = proc.communicate(timeout=300)
+    except BaseException:
+        # Whatever communicate raises (the timeout or anything else), the job's group must
+        # not outlive this call: kill the whole group — grandchildren a plain proc.kill()
+        # leaves running — before any reap, then reap with a bound. Never an unbounded
+        # wait and never Popen.__exit__, which waits forever; close() cannot block.
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+        raise
     elapsed = time.monotonic() - t0
-    return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
+    return job, proc.returncode, (stdout_raw + stderr_raw).strip(), elapsed
 
 
 def _execute_jobs(
