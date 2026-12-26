@@ -1396,6 +1396,7 @@
   "userMessages.rpc.methodUnavailable",
   "userMessages.rpc.noReply",
   "userMessages.rpc.notConnected",
+  "userMessages.rpc.reopeningSession",
   "userMessages.rpc.restarting",
   "userMessages.rpc.sessionHasChildren",
   "userMessages.rpc.sessionNotFound",
