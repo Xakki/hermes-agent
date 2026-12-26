@@ -801,7 +801,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
                 return
               }
 
-              if (!r) {
+              if (!r?.session_id) {
                 sys(`error: ${t('session.common.invalidResponse', 'session.resume')}`)
 
                 return patchUiState({ status: 'ready' })
@@ -854,6 +854,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               }
 
               adoptAttachment(r, previousSid, previousSubscription, true)
+
+              return true
             })
             .catch(async (e: Error) => {
               if (flight !== attachmentFlight.current) {
@@ -878,6 +880,8 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             })
             .finally(() => gw.settleAttach?.(hold))
         })
+        // A retained offline sid is not proof that this flight applied its snapshot.
+        .then(applied => applied === true && flight === attachmentFlight.current)
         .finally(() => finishAttachment(flight))
     },
     [

@@ -3,6 +3,7 @@ import { lookupSlashName, parseCommandDispatch, parseSlashCommand } from '@herme
 import { scoreSlashMenuItem } from '@hermes/shared/slash-score'
 
 import type { GatewayClient } from '../gatewayClient.js'
+import { t } from '../i18n/runtime.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { launchWidget } from '../sdk/host.js'
 import { getWidgetApp } from '../sdk/registry.js'
@@ -15,6 +16,7 @@ import { captureDestination, isCurrentDestination } from './submissionDestinatio
 import { getUiState } from './uiStore.js'
 import {
   describeSlashExecError,
+  isMissingRuntime,
   isUnsupportedCommand,
   RPC_UNKNOWN_METHOD,
   shouldFallbackToDispatch
@@ -33,6 +35,9 @@ export function reportSlashCommand(gw: GatewayClient, name: string, sid: null | 
 
 // Gateways that answered `command.observe` with unknown_method (older than this TUI): not asked again.
 const observeUnsupported = new WeakSet<object>()
+
+// A renderer can rebuild its slash handler while the same view is still reattaching.
+const recovering = new WeakMap<SlashHandlerContext['slashFlightRef'], { sid: string; storedSid: string }>()
 
 /** `SlashRunCtx.ran`: the shared gateway fires `pre_command` for the commands it runs (`slash.exec`,
  *  `command.dispatch`). A recognized command Ink runs itself is reported the way the classic CLI
@@ -266,13 +271,40 @@ export function createSlashHandler(ctx: SlashHandlerContext): SlashHandler {
           return
         }
 
-        // Only "slash.exec does not own this command" refusals (4011/4018) may
+        // Only explicit "slash.exec does not own this command" refusals may
         // fall through to command.dispatch. A helper timeout/crash (5030) must
         // be shown as itself — the fallback's "not a quick/plugin/bundle/skill
         // command" refusal used to bury the real cause and imply the command
         // did not exist.
         if (isUnsupportedCommand(execErr)) {
           return sys(describeSlashExecError(parsed.name, execErr))
+        }
+
+        // An open socket can outlive its runtime. Restore only the captured chat, never the action.
+        const current = getUiState()
+
+        if (
+          sid && ui.storedSid && current.storedSid === ui.storedSid && current.gatewayConnected &&
+          isMissingRuntime(execErr, sid)
+        ) {
+          const pending = recovering.get(ctx.slashFlightRef)
+
+          if (pending?.sid === sid && pending.storedSid === ui.storedSid) {
+            return
+          }
+
+          const target = { sid, storedSid: ui.storedSid }
+          recovering.set(ctx.slashFlightRef, target)
+          sys(t('userMessages.rpc.reopeningSession'))
+          void Promise.resolve(ctx.session.resumeById(target.storedSid))
+            .catch(guardedErr)
+            .finally(() => {
+              if (recovering.get(ctx.slashFlightRef) === target) {
+                recovering.delete(ctx.slashFlightRef)
+              }
+            })
+
+          return
         }
 
         if (!shouldFallbackToDispatch(execErr)) {
