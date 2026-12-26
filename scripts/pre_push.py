@@ -20,6 +20,7 @@ import argparse
 import ast
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -536,20 +537,77 @@ def plan_checks(
 
 def _run_job(job: CheckJob, env: dict[str, str] | None = None) -> tuple[CheckJob, int, str, float]:
     t0 = time.monotonic()
-    proc = subprocess.run(
+    if os.name != "posix":
+        proc = subprocess.run(
+            list(job.argv),
+            cwd=job.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=300,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
+    proc = subprocess.Popen(
         list(job.argv),
         cwd=job.cwd,
         env=env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
         stdin=subprocess.DEVNULL,
-        timeout=300,
-        check=False,
+        # detached-spawn: ok — awaited; the 300 s timeout kills the job's own group
+        start_new_session=True,
     )
+
+    def _reap_and_close() -> None:
+        # Bounded reap — never an unbounded wait, never Popen.__exit__ (waits forever) —
+        # then a stream close that cannot block. Each step is guarded so a cleanup
+        # OSError cannot mask the exception communicate raised or skip the other steps.
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        except OSError:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is None:
+                continue
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    try:
+        stdout_raw, stderr_raw = proc.communicate(timeout=300)
+    except subprocess.TimeoutExpired:
+        # The only group kill: an unreaped child still holds proc.pid, so the group kill
+        # cannot signal a reused PID, and it reaches grandchildren a plain proc.kill()
+        # leaves running. communicate may reap on other exits, so the gate is required.
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch (win32 returns above)
+            except OSError:
+                pass
+        _reap_and_close()
+        raise
+    except BaseException:
+        # subprocess.run's other-error path: the direct child only, never the group.
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        _reap_and_close()
+        raise
     elapsed = time.monotonic() - t0
-    return job, proc.returncode, (proc.stdout + proc.stderr).strip(), elapsed
+    return job, proc.returncode, (stdout_raw + stderr_raw).strip(), elapsed
 
 
 def _execute_jobs(
