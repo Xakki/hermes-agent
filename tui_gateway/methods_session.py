@@ -468,8 +468,9 @@ def _(rid, params: dict, persistence) -> dict:
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.
+        result = _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
         logger.info("session.list completed output_count=%d", len(rows))
-        return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
+        return result
     except Exception as e:
         logger.warning("session.list failed error_type=%s", type(e).__name__)
         return _err(rid, 5006, str(e))
