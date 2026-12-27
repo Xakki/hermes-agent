@@ -5,6 +5,7 @@ helpers (``_sessions``, ``_ok``, ``_err``, ...) bare; module-level helpers are p
 server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
+import logging
 
 from .method_ctx import HandlerRegistry, bind_module
 from .resume import child_history as _resume_child_history
@@ -138,14 +139,22 @@ def _auto_resume_denied_source(row: dict) -> bool:
     return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
 
 
-def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``."""
+def _listing_rows(persistence, limit: int, *, logger=None, **kwargs) -> list:
+    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``.
+    With ``logger``: count-only session.list diagnostics at DEBUG — raw vs visible rows and allowlisted
+    source counts (unknown sources fold into ``other``); never ids, titles or raw stored source values."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     from persistence_assembly import open_long_read
     with open_long_read(persistence) as reader:
         entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
                                                 SessionWindow(limit=limit), compact_rows=True)
-    return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
+    rows = [entry.as_list_row() for entry in entries]
+    visible = [row for row in rows if not _denied_source(row)]
+    if logger is not None and logger.isEnabledFor(logging.DEBUG):
+        from hermes_cli.session_listing import session_source_counts
+        logger.debug("session.list diagnostics raw_count=%d visible_count=%d source_counts=%s hidden_included=%s",
+                     len(rows), len(visible), session_source_counts(rows), bool(kwargs.get("include_hidden")))
+    return visible
 
 
 def _snapshot_sessions(rid):
@@ -453,13 +462,16 @@ def _(rid, params: dict, persistence) -> dict:
 
         # ``sessions.show_subagents`` (the store's own profile config) re-admits delegate runs (#97202).
         include_subagents = show_subagent_sessions(persistence.scope.profile_dir)
-        rows = _listing_rows(persistence, max(limit * 2, 200), include_hidden=_flag(params, "include_hidden"),
+        rows = _listing_rows(persistence, max(limit * 2, 200), logger=logger,
+                             include_hidden=_flag(params, "include_hidden"),
                              include_subagents=include_subagents)[:limit]
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.
+        logger.info("session.list completed output_count=%d", len(rows))
         return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
     except Exception as e:
+        logger.warning("session.list failed error_type=%s", type(e).__name__)
         return _err(rid, 5006, str(e))
 
 

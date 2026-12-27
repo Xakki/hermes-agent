@@ -11,6 +11,17 @@ from utils import is_truthy_value
 _LIST_WORDS = {"list", "ls", "browse"}
 _SEARCH_WORDS = {"search", "find"}
 SUBAGENT_SOURCE = "subagent"
+_SAFE_SOURCES = {"cli", "tui", "desktop", "oneshot", "subagent", "tool", "kanban", "unknown", "cron", "api"}
+
+
+def session_source_counts(rows) -> dict[str, int]:
+    """Count known source labels without exposing arbitrary stored values."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        source = str(row.get("source") or "").strip().lower()
+        key = source if source in _SAFE_SOURCES else "other"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def show_subagent_sessions(hermes_home: str | Path) -> bool:
