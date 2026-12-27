@@ -11,6 +11,8 @@ Covers the two seams Bot Mode's "sessions are always hidden" policy leans on:
   every default caller keeps the hidden rows dropped.
 """
 
+import logging
+
 import pytest
 
 import tui_gateway.server as srv
@@ -94,3 +96,57 @@ def test_session_list_hides_internal_sources(db, source):
 
     rows = _call("session.list", {})["result"]["sessions"]
     assert {s["id"] for s in rows} == {"plain-chat"}
+
+
+# ── safe diagnostics: session.list observability stays count-only ────
+
+def test_session_list_logs_counts_without_session_content(db, caplog):
+    """A normal listing still answers AND logs count-only diagnostics: raw/visible counters plus
+    source counts folded through the allowlist — no ids, no titles, no raw stored source values."""
+    _seed(db, "plain-chat")
+    seed_session(db, "odd-source-chat", "mystery-thing")
+    raw_holder(db)._execute_write(
+        lambda conn: conn.execute("UPDATE sessions SET message_count = 1 WHERE id = ?", ("odd-source-chat",)))
+
+    with caplog.at_level(logging.DEBUG, logger="tui_gateway.server"):
+        envelope = _call("session.list", {})
+
+    # The listing itself is unchanged.
+    assert {s["id"] for s in envelope["result"]["sessions"]} == {"plain-chat", "odd-source-chat"}
+    record = next((r for r in caplog.records if "session.list diagnostics" in r.getMessage()), None)
+    assert record is not None
+    msg = record.getMessage()
+    assert "raw_count=2" in msg
+    assert "visible_count=2" in msg
+    assert "'desktop': 1" in msg
+    assert "'other': 1" in msg
+    # Allowlist: the raw stored source value never reaches the log — only the 'other' bucket.
+    assert "mystery-thing" not in msg
+    # No session ids or titles in the diagnostics record.
+    assert "plain-chat" not in msg
+    assert "odd-source-chat" not in msg
+    completed = next((r for r in caplog.records if "session.list completed" in r.getMessage()), None)
+    assert completed is not None
+    assert "output_count=2" in completed.getMessage()
+
+
+def test_session_list_failure_logs_error_type_without_details(db, caplog, monkeypatch):
+    """A failing listing keeps the RPC error envelope and logs only the failure TYPE — never the
+    exception text or session ids."""
+    _seed(db, "plain-chat")
+
+    def boom(*_a, **_k):
+        raise ValueError("PRIVATE_LISTING_DETAIL")
+
+    monkeypatch.setattr("hermes_cli.session_listing.show_subagent_sessions", boom)
+    with caplog.at_level(logging.DEBUG, logger="tui_gateway.server"):
+        envelope = _call("session.list", {})
+
+    # The error envelope is unchanged.
+    assert envelope.get("error"), envelope
+    record = next((r for r in caplog.records if "session.list failed" in r.getMessage()), None)
+    assert record is not None
+    assert "error_type=ValueError" in record.getMessage()
+    # The exception text and session ids never reach the log.
+    assert "PRIVATE_LISTING_DETAIL" not in caplog.text
+    assert "plain-chat" not in record.getMessage()
