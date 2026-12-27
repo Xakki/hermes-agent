@@ -150,3 +150,26 @@ def test_session_list_failure_logs_error_type_without_details(db, caplog, monkey
     # The exception text and session ids never reach the log.
     assert "PRIVATE_LISTING_DETAIL" not in caplog.text
     assert "plain-chat" not in record.getMessage()
+
+
+def test_session_list_does_not_log_completed_when_row_summary_fails(db, caplog, monkeypatch):
+    """A row-summary failure must not be preceded by a 'completed' record: the INFO fires only
+    after the result is actually built, so a failed call never logs completed."""
+    _seed(db, "plain-chat")
+
+    def boom(*_a, **_k):
+        raise ValueError("PRIVATE_SUMMARY_DETAIL")
+
+    monkeypatch.setattr(srv, "_session_row_summary", boom)
+    with caplog.at_level(logging.INFO, logger="tui_gateway.server"):
+        envelope = _call("session.list", {})
+
+    # The error envelope is unchanged.
+    assert envelope.get("error"), envelope
+    failed = next((r for r in caplog.records if "session.list failed" in r.getMessage()), None)
+    assert failed is not None
+    assert "error_type=ValueError" in failed.getMessage()
+    # The secret exception text never reaches the log.
+    assert "PRIVATE_SUMMARY_DETAIL" not in caplog.text
+    # No 'completed' record for a call that failed.
+    assert not [r for r in caplog.records if "session.list completed" in r.getMessage()]
