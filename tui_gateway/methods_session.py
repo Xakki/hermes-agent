@@ -6,11 +6,16 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
 import logging
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
 from .resume import child_history as _resume_child_history
 from .resume import read_with_retry as _resume_read_with_retry
 from .resume import read_history as _resume_read_history
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace.
+    logger: logging.Logger
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -137,24 +142,6 @@ def _auto_resume_denied_source(row: dict) -> bool:
     the user actually opened. Human-facing listings keep showing them (they may be a
     real session awaiting repair); only the pick-a-session-for-me paths skip them."""
     return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
-
-
-def _listing_rows(persistence, limit: int, *, logger=None, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``.
-    With ``logger``: count-only session.list diagnostics at DEBUG — raw vs visible rows and allowlisted
-    source counts (unknown sources fold into ``other``); never ids, titles or raw stored source values."""
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    from persistence_assembly import open_long_read
-    with open_long_read(persistence) as reader:
-        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                SessionWindow(limit=limit), compact_rows=True)
-    rows = [entry.as_list_row() for entry in entries]
-    visible = [row for row in rows if not _denied_source(row)]
-    if logger is not None and logger.isEnabledFor(logging.DEBUG):
-        from hermes_cli.session_listing import session_source_counts
-        logger.debug("session.list diagnostics raw_count=%d visible_count=%d source_counts=%s hidden_included=%s",
-                     len(rows), len(visible), session_source_counts(rows), bool(kwargs.get("include_hidden")))
-    return visible
 
 
 def _snapshot_sessions(rid):
@@ -458,13 +445,13 @@ def _(rid, params: dict, persistence) -> dict:
         limit = int(params.get("limit", 200) or 200)
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
-        from hermes_cli.session_listing import show_subagent_sessions
+        from hermes_cli.session_listing import query_recent_session_rows, show_subagent_sessions
 
         # ``sessions.show_subagents`` (the store's own profile config) re-admits delegate runs (#97202).
         include_subagents = show_subagent_sessions(persistence.scope.profile_dir)
-        rows = _listing_rows(persistence, max(limit * 2, 200), logger=logger,
-                             include_hidden=_flag(params, "include_hidden"),
-                             include_subagents=include_subagents)[:limit]
+        rows = query_recent_session_rows(persistence, max(limit * 2, 200), denied=_denied_source,
+                                         logger=logger, include_hidden=_flag(params, "include_hidden"),
+                                         include_subagents=include_subagents)[:limit]
         # No live_message_count here on purpose: the bulk listing serves rows whose open
         # paths never demand history (expectHistory defaults false); the count is a
         # per-session scan and would turn one listing call into hundreds of them.
@@ -482,10 +469,10 @@ def _(rid, params: dict) -> dict:
     plus ``source='unknown'`` guard placeholders, #54320); errors fold into ``session_id: null``."""
     with _profile_db(params) as db, _persistence_for(db) as persistence:
         try:
+            from hermes_cli.session_listing import query_recent_session_rows
+
             # Generous over-fetch: many denied rows must not yield a false "none".
-            rows = ([row for row in _listing_rows(persistence, 200)
-                     if not _auto_resume_denied_source(row)]
-                    if persistence is not None else [])
+            rows = (query_recent_session_rows(persistence, 200, denied=_auto_resume_denied_source) if persistence is not None else [])
             for row in rows[:1]:
                 return _ok(rid, {"session_id": row.get("id"), "title": row.get("title") or "",
                                  "started_at": row.get("started_at") or 0, "source": row.get("source") or ""})

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,24 @@ def session_source_counts(rows) -> dict[str, int]:
         key = source if source in _SAFE_SOURCES else "other"
         counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+def query_recent_session_rows(persistence, limit: int, *, denied, logger=None, **kwargs) -> list:
+    """Human-facing listing rows (most recent first), caller-supplied ``denied(row)`` applied; scanned
+    through ``open_long_read``. With ``logger``: count-only session.list diagnostics at DEBUG — raw vs
+    visible rows and allowlisted source counts (unknown sources fold into ``other``); never ids, titles
+    or raw stored source values."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    from persistence_assembly import open_long_read
+    with open_long_read(persistence) as reader:
+        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
+                                                SessionWindow(limit=limit), compact_rows=True)
+    rows = [entry.as_list_row() for entry in entries]
+    visible = [row for row in rows if not denied(row)]
+    if logger is not None and logger.isEnabledFor(logging.DEBUG):
+        logger.debug("session.list diagnostics raw_count=%d visible_count=%d source_counts=%s hidden_included=%s",
+                     len(rows), len(visible), session_source_counts(rows), bool(kwargs.get("include_hidden")))
+    return visible
 
 
 def show_subagent_sessions(hermes_home: str | Path) -> bool:
