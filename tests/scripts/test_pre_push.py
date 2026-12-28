@@ -6,6 +6,8 @@ import io
 import os
 import shutil
 import subprocess
+import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -652,3 +654,91 @@ def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_c
 )
 def test_the_state_db_allowlist_triggers_the_full_backend_imports_guard(changed):
     assert pre_push._full_guard_triggers([changed], [], [changed])["backend-imports"] is True
+
+
+@pytest.mark.platforms("posix")
+def test_run_job_timeout_kills_the_descendant_process_tree(tmp_path, monkeypatch):
+    """A timed-out job must not leave the child's descendant running (native-prepush.md:15)."""
+    # EOF channel: once the test and the timed-out job have closed their copies of job_end,
+    # only the descendant can hold it open, so EOF on test_end proves the descendant is gone.
+    # The descendant exits voluntarily on EOF (or its own bounded limit), so the test needs
+    # no pids, signals, or guard bypass — including on RED.
+    test_end, job_end = socket.socketpair()
+    ready_limit_s = 10.0  # control: the real descendant must signal readiness within this
+    run_timeout_s = 2.0  # shortens only this test's wait; the real 300/900 s stay in the source
+    received: list[bytes] = []
+    real_popen_init = subprocess.Popen.__init__
+    real_communicate = subprocess.Popen.communicate
+
+    def _popen_passing_job_socket(self, *args, **kwargs):
+        kwargs["pass_fds"] = tuple({*(kwargs.get("pass_fds") or ()), job_end.fileno()})
+        real_popen_init(self, *args, **kwargs)
+
+    def _communicate_after_ready(self, *args, **kwargs):
+        if not received:
+            # The real timeout starts only after the descendant positively signaled readiness.
+            test_end.settimeout(ready_limit_s)
+            try:
+                data = test_end.recv(64)
+            except TimeoutError:
+                raise RuntimeError("descendant never signaled ready in time") from None
+            received.append(data)
+        if kwargs.get("timeout") is not None:
+            kwargs["timeout"] = run_timeout_s
+        return real_communicate(self, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", _popen_passing_job_socket)
+    monkeypatch.setattr(subprocess.Popen, "communicate", _communicate_after_ready)
+
+    child_py = tmp_path / "child.py"
+    child_py.write_text(
+        "import subprocess, sys\n"
+        "fd = int(sys.argv[1])\n"
+        "# Plain Popen: the descendant shares the job's pipes and process group, matching the\n"
+        "# historical scripts/check -> python -m scripts.code_health chain.\n"
+        "descendant = subprocess.Popen([sys.executable, sys.argv[2], str(fd)], pass_fds=(fd,))\n"
+        "descendant.wait()\n",
+        encoding="utf-8",
+    )
+    descendant_py = tmp_path / "descendant.py"
+    descendant_py.write_text(
+        "import socket, sys\n"
+        "sock = socket.socket(fileno=int(sys.argv[1]))\n"
+        "sock.sendall(b'ready')\n"
+        "sock.settimeout(30)\n"  # safety boundary: voluntary exit even without the test's EOF
+        "try:\n"
+        "    while sock.recv(4096):\n"
+        "        pass\n"
+        "except OSError:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    job = pre_push.CheckJob(
+        "synthetic descendant probe",
+        (pre_push.sys.executable, str(child_py), str(job_end.fileno()), str(descendant_py)),
+        tmp_path,
+    )
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(subprocess.TimeoutExpired):
+            pre_push._run_job(job)
+        elapsed = time.monotonic() - t0
+        # Control: readiness came from the real descendant before the timeout started, and
+        # the real timeout machinery killed the direct child promptly.
+        assert received == [b"ready"]
+        assert elapsed < 30
+        # Only the descendant can still hold job_end open; EOF means it did not survive.
+        job_end.close()
+        test_end.settimeout(10.0)
+        try:
+            eof = test_end.recv(64)
+        except TimeoutError:
+            eof = None
+        assert eof == b"", "descendant of a timed-out job survived the timeout"
+    finally:
+        # Closing the test side releases a survivor through the channel's voluntary EOF exit.
+        for sock in (test_end, job_end):
+            try:
+                sock.close()
+            except OSError:
+                pass
