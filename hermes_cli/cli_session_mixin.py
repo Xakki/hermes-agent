@@ -402,8 +402,9 @@ class CLISessionMixin:
                 logger.debug("/resume diagnostics visible_count=%d source_counts=%s",
                              len(rows), session_source_counts(rows))
             return rows
-        except Exception as exc:
-            logger.warning("/resume diagnostics listing_failed error_type=%s", type(exc).__name__)
+        except Exception:
+            logger.warning("/resume diagnostics listing_failed error_type=%s",
+                           type(sys.exception()).__name__)
             return []
 
     def _show_recent_sessions(self, *, reason: str = "history", limit: int = 10) -> bool:
