@@ -230,7 +230,7 @@ oxlint +files:
 [group('hooks')]
 [positional-arguments]
 pre-push *args:
-    scripts/hermes-python scripts/pre_push.py "$@"
+    scripts/hermes-python scripts/pre_push.py --remote="${__HERMES_GIT_PUSH_REMOTE:-origin}" "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]
