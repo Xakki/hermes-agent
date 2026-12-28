@@ -47,6 +47,7 @@ _INTERPRETER_PREFIXES = tuple({
 # Windows; ``os.path.normcase`` (identity on POSIX) reproduces that for string compares. Prefixes
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
+_PAYLOAD_MANIFEST = _normcase(os.fspath(Path(__file__).resolve().parents[2] / "manifest.json"))
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
 
 
@@ -74,7 +75,7 @@ class HomeIOGuard:
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
 
-    def check(self, value, *, dir_fd=None, metadata=False, destructive=False):
+    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, file_read=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
             return
         self.checking.active = True
@@ -108,18 +109,23 @@ class HomeIOGuard:
             # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
             # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
             # probing there is command lookup, not reading Hermes state. CI has no such entries.
-            if metadata:
-                path = os.environ.get("PATH", "")
-                cwd = os.getcwd() if self._relative_path_entries(path) else None
-                entries = self._path_entries(path, cwd)
-                if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
-                    return
+            if metadata and self._is_path_lookup(absolute):
+                return
             # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
             # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
             # realpath() walking up through its ancestors.
             for prefix in _INTERPRETER_PREFIX_STRS:
                 if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
                     return
+            # PM reads the manifest beside this checkout during activation. Never
+            # follow a redirect into home state or exempt other non-destructive APIs.
+            if (
+                file_read and not destructive
+                and _normcase(candidate) == _PAYLOAD_MANIFEST
+                and os.path.dirname(absolute) in roots
+                and _normcase(os.path.realpath(absolute)) == absolute
+            ):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -162,6 +168,12 @@ class HomeIOGuard:
             "Use the isolated HERMES_HOME or a temporary fixture instead."
         )
 
+    def _is_path_lookup(self, absolute):
+        path = os.environ.get("PATH", "")
+        cwd = os.getcwd() if self._relative_path_entries(path) else None
+        entries = self._path_entries(path, cwd)
+        return os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries)
+
     @staticmethod
     @lru_cache(maxsize=8)
     def _relative_path_entries(path: str) -> bool:
@@ -185,7 +197,8 @@ class HomeIOGuard:
                 for index, (parameter, descriptor) in enumerate(parameters):
                     value = args[index] if index < len(args) else kwargs.get(parameter)
                     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
-                               destructive=destructive(args, kwargs) if callable(destructive) else destructive)
+                               destructive=destructive(args, kwargs) if callable(destructive) else destructive,
+                               file_read=module is io and name == "open")
                 return original(*args, **kwargs)
 
             monkeypatch.setattr(module, name, guarded)
