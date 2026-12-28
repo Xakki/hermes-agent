@@ -5,7 +5,6 @@ scripts/. `skills_list` returns name/description only; `skill_view` returns full
 linked files. Sibling modules (skills_tool_setup / _plugin / _dedup) re-export here."""
 
 import contextvars
-import copy
 import hashlib
 import json
 import logging
@@ -38,6 +37,7 @@ from tools.skills_tool_plugin import (
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
+from tools.skills_tool_metadata import clear_skill_metadata_cache, read_skill_metadata
 from tools.skill_provenance import is_background_review
 from hermes_cli.profile_env import load_env_file
 
@@ -63,6 +63,7 @@ def clear_skills_cache() -> None:
         _PARSE_MEMO.clear()
         _NAME_STAT_CACHE.clear()
         _DEVICE_STAMPS_TRUSTED.clear()
+    clear_skill_metadata_cache()
 
 
 def _walk_dir_tree_signature(
@@ -460,13 +461,10 @@ def _declared_skill_name(skill_md: Path, wanted: str | None = None):
 
 
 def _catalog_row_fields(text: str) -> tuple:
-    """``(frontmatter, description)`` of a catalog row's (truncated) SKILL.md text."""
+    """``(frontmatter, len(body))`` of a catalog row's (truncated) SKILL.md text; the body
+    itself is not retained — the caller rebuilds it from the prefix it already holds."""
     frontmatter, body = _parse_frontmatter(text)
-    description = frontmatter.get("description", "")
-    if not description:  # first non-heading body line (a null value stays null)
-        description = next((ln for ln in map(str.strip, body.strip().split("\n"))
-                            if ln and not ln.startswith("#")), description)
-    return frontmatter, description
+    return frontmatter, len(body)
 
 
 def _parse_tags(tags_value) -> list[str]:
@@ -559,10 +557,10 @@ def _skill_catalog(
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, description = _memo_parse(
-                        "row", skill_md, _read_skill_text(skill_md)[:4000], _catalog_row_fields)
-                    if not isinstance(description, str):  # memo-shared value: detach it
-                        description = copy.deepcopy(description)
+                    frontmatter, fallback = read_skill_metadata(skill_md, _force_read=True)
+                    description = frontmatter.get("description", "")
+                    if not description:  # first non-heading body line (a null value stays null)
+                        description = fallback or description
                     rows.append((
                         skill_md, frontmatter,
                         frontmatter.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH],
