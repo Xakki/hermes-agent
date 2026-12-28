@@ -99,6 +99,8 @@ def offer_idle(authority, ref, live):
     if handle.execution_state != 'idle' or handle.execution_generation != generation:
         return
     config = _config(authority)
+    if config.get('next_action_enabled') is not True:
+        return
     actions = menu(config)
     offer = Offer(uuid4().hex, principal, generation, handle.revision, time.monotonic() + WAIT_SECONDS, actions)
     live.next_action_offer = offer
