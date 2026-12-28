@@ -26,7 +26,7 @@ def test_local_turn_offers_a_custom_action_and_executes_it_as_text(tmp_path):
             'gateway': {'multiplex_profiles': False},
             'model': {'provider': 'custom', 'default': 'fixture', 'base_url': url},
             'auxiliary': {'title_generation': {'enabled': False}},
-            'interaction': {'menu': [{'id': 'summarize', 'label': 'Summarize', 'handler': 'prompt', 'prompt': prompt}]},
+            'interaction': {'next_action_enabled': True, 'menu': [{'id': 'summarize', 'label': 'Summarize', 'handler': 'prompt', 'prompt': prompt}]},
         }))
         env = child_env()
         env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),

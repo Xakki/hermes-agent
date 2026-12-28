@@ -28,6 +28,7 @@ def owner(tmp_path, monkeypatch):
     clock = SimpleNamespace(now=10)
     monkeypatch.setattr(next_action, 'time', SimpleNamespace(monotonic=lambda: clock.now, time=lambda: 1_000))
     (tmp_path / 'config.yaml').write_text(r'''interaction:
+  next_action_enabled: true
   show_countdown: false
   menu:
     - {id: summarize, label: Summarize, description: Outline changes, enabled: true, handler: prompt, prompt: 'Summarize the changes; mention /diff without running it.'}
@@ -40,15 +41,38 @@ def owner(tmp_path, monkeypatch):
     return conn, ref, live, handle, clock
 
 
-def issue(owner):
+def run_idle(owner):
     conn, ref, live, _, _ = owner
     next_action.candidate(live, {'payload': {'text': 'request', 'cli_turn_v1': {'clarify_batch': True}},
                                  'request_id': 'request', 'principal_id': conn.actor.subject, 'generation': 3},
                           {'outcome': 'completed'}, 'answer')
     next_action.offer_idle(conn.authority, ref, live)
+
+
+def issue(owner):
+    _, _, live, _, _ = owner
+    run_idle(owner)
     _, event = live.event_stream.publish.call_args
     assert event['event_type'] == 'interaction.next_action'
     return live.event_stream.publish.call_args.args[1]
+
+
+@pytest.mark.parametrize('config', [
+    {},
+    {'interaction': {'show_countdown': True,
+                     'menu': [{'id': 'format', 'label': 'Format', 'question_key': 'Format?',
+                               'handler': 'prompt', 'prompt': 'Format how?'}]}},
+    {'interaction': {'next_action_enabled': False}},
+    {'interaction': {'next_action_enabled': 'false'}},
+], ids=['empty', 'question_menu_without_opt_in', 'explicit_false', 'string_false'])
+def test_idle_offer_requires_explicit_opt_in(owner, tmp_path, config):
+    conn, _, live, _, _ = owner
+    (tmp_path / 'config.yaml').write_text(json.dumps(config))
+    run_idle(owner)
+    live.event_stream.publish.assert_not_called()
+    assert live.next_action_offer is None
+    assert live.next_action_candidate is None
+    conn.authority._submit.assert_not_awaited()
 
 
 def choose(owner, offer, name):
@@ -68,7 +92,7 @@ def test_idle_offer_excludes_question_choices(owner, tmp_path, scope, mixed, exp
     menu = [{'id': 'summary', 'label': 'Summary', 'handler': 'prompt', 'prompt': 'Summarize', **scope}]
     if mixed:
         menu.append({'id': 'details', 'label': 'Details', 'handler': 'prompt', 'prompt': 'Explain'})
-    (tmp_path / 'config.yaml').write_text(json.dumps({'interaction': {'menu': menu}}))
+    (tmp_path / 'config.yaml').write_text(json.dumps({'interaction': {'next_action_enabled': True, 'menu': menu}}))
     card = issue(owner)
     assert [action['id'] for action in card['actions']] == ['continue', 'review_changes', *expected, 'close']
     if scope:
