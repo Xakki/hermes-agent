@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 
@@ -57,15 +58,11 @@ def _read_views(path: Path, full: bool) -> dict:
     return views
 
 
-def _fresh_views(path: Path) -> dict:
+def _fresh_views(content: str, prefix: str, frontmatter: dict, body_len: int) -> dict:
     """Catalog-refresh views: one tolerant read and one memoized prefix parse via the
     catalog's content-keyed ``row`` memo, never merged with older views. A compatible
     header feeds both views from that fresh parse; U+FFFD or an unclosed header keeps
     the strict full view underived."""
-    from tools import skills_tool as st  # deferred: skills_tool imports this module
-    content = st._read_skill_text(path)
-    prefix = content[:4000]
-    frontmatter, body_len = st._memo_parse("row", path, prefix, st._catalog_row_fields)
     body = prefix[len(prefix) - body_len:]
     views = {False: (frontmatter, _fallback(body, 1025))}
     normalized = prefix.removeprefix("\ufeff")
@@ -77,12 +74,15 @@ def _fresh_views(path: Path) -> dict:
     return views
 
 
-def read_skill_metadata(path: Path, *, full: bool = False, _force_read: bool = False) -> tuple[dict, str]:
+def read_skill_metadata(
+    path: Path, *, full: bool = False,
+    _refresh: Callable[[Path], tuple[str, str, dict, int]] | None = None,
+) -> tuple[dict, str]:
     """Copied frontmatter and fallback for one view, fingerprinted independently of scope.
 
     Use the existing catalog TTL and file-signature convention; do not pin failures or
     data read across a write/reload. Locks protect publication, never I/O or YAML parsing.
-    ``_force_read`` (catalog rescans) skips the stat hit: the file is really re-read and
+    Passing the catalog's ``_refresh`` reader skips the stat hit: the file is re-read and
     freshly memo-parsed, and older views are never merged into the result.
     """
     signature = file_signature(path.stat())
@@ -90,7 +90,7 @@ def read_skill_metadata(path: Path, *, full: bool = False, _force_read: bool = F
     cached = None
     with _metadata_lock:
         generation = _generation
-        if not _force_read:
+        if _refresh is None:
             cached = _metadata.get(path)
             if cached is not None and cached[0] == signature and now - cached[1] < _METADATA_TTL_SECONDS:
                 if full in cached[2]:
@@ -98,7 +98,7 @@ def read_skill_metadata(path: Path, *, full: bool = False, _force_read: bool = F
                     return deepcopy(cached[2][full])
             else:
                 cached = None
-    views = _fresh_views(path) if _force_read else _read_views(path, full)
+    views = _fresh_views(*_refresh(path)) if _refresh is not None else _read_views(path, full)
     if file_signature(path.stat()) == signature:
         with _metadata_lock:
             if generation == _generation:

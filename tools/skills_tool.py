@@ -467,6 +467,13 @@ def _catalog_row_fields(text: str) -> tuple:
     return frontmatter, len(body)
 
 
+def _read_catalog_row(path: Path) -> tuple[str, str, dict, int]:
+    content = _read_skill_text(path)
+    prefix = content[:4000]
+    frontmatter, body_len = _memo_parse("row", path, prefix, _catalog_row_fields)
+    return content, prefix, frontmatter, body_len
+
+
 def _parse_tags(tags_value) -> list[str]:
     """Tags from frontmatter: a parsed list, "[a, b]", or "a, b"."""
     if not tags_value:
@@ -557,7 +564,7 @@ def _skill_catalog(
                 if any(part in _EXCLUDED_SKILL_DIRS for part in skill_md.parts):
                     continue
                 try:
-                    frontmatter, fallback = read_skill_metadata(skill_md, _force_read=True)
+                    frontmatter, fallback = read_skill_metadata(skill_md, _refresh=_read_catalog_row)
                     description = frontmatter.get("description", "")
                     if not description:  # first non-heading body line (a null value stays null)
                         description = fallback or description
