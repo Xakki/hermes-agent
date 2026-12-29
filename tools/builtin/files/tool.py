@@ -1388,13 +1388,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
                                 limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths, policy=policy)
-        for m in getattr(result, "matches", None) or ():
-            if getattr(m, "content", None):
-                hide = partial(redact_sensitive_text, file_read=True,
-                               secret_file=_is_secret_file_arg(paths.resolved(m.path)))
-                if isinstance(m, PreviewMatch):
-                    m.seal(hide)
-                m.content = hide(m.content)
+        _redact_search_matches(result, paths)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
@@ -1432,6 +1426,16 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
+
+
+def _redact_search_matches(result, paths: ResultPaths) -> None:
+    for m in getattr(result, "matches", None) or ():
+        if getattr(m, "content", None):
+            hide = partial(redact_sensitive_text, file_read=True,
+                           secret_file=_is_secret_file_arg(paths.resolved(m.path)))
+            if isinstance(m, PreviewMatch):
+                m.seal(hide)
+            m.content = hide(m.content)
 
 
 def _add_omitted_note(result_dict: dict, omitted: int, policy) -> None:
