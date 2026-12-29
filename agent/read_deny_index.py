@@ -80,7 +80,7 @@ def _store_reason(key: str, index: ReadDenyIndex) -> Optional[str]:
 
 
 def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
-                     resolved: Optional[str] = None) -> Optional[str]:
+                     resolved: Optional[str] = None, project_env: bool = True) -> Optional[str]:
     """``file_safety.get_read_block_error(path)`` against *index* (default: the denylist as it is on disk now).
     *resolved* is what *path* resolves to, from a caller that just resolved it."""
     # NT/device-namespace check runs on the RAW string, before resolve():
@@ -102,7 +102,7 @@ def read_block_error(path: str, index: Optional[ReadDenyIndex] = None, *,
                   "(environment, command line, memory layout)." + file_safety._DID_SUFFIX)
     else:
         reason = _store_reason(file_safety.deny_key(resolved), index)
-        if reason is None and file_safety.is_project_env_basename(os.path.basename(resolved)):
+        if reason is None and project_env and file_safety.is_project_env_basename(os.path.basename(resolved)):
             reason = ("is a secret-bearing environment file and cannot be read to prevent credential "
                       "leakage. If you need to check the file structure, read .env.example instead."
                       + file_safety._DID_SUFFIX)

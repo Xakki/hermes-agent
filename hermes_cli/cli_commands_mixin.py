@@ -1210,6 +1210,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             set_code_prompt_callback(self._vault_code_callback)
             with suppress(Exception):
                 set_secret_capture_callback(self._secret_capture_callback)
+            from tools.file_approval import bind_panel, release_panel
+            from tools.terminal_tool import _get_approval_callback
+            file_panel_token = bind_panel(_get_approval_callback())
             try:
                 bg_agent = AIAgent(
                     model=turn_route["model"], acp_command=runtime.get("command"),
@@ -1248,6 +1251,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                     with suppress(Exception):
                         bg_agent.close()
             finally:
+                release_panel(file_panel_token)
                 with suppress(Exception):
                     set_sudo_password_callback(None)
                     set_approval_callback(None)

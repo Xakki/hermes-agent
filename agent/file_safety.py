@@ -625,7 +625,7 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
-def get_read_block_error(path: str) -> Optional[str]:
+def get_read_block_error(path: str, *, project_env: bool = True) -> Optional[str]:
     """Return an error message when a read targets a denied Hermes path.
 
     Blocked: device/fd/proc files that hang reads or leak process state (``/dev/zero``,
@@ -642,7 +642,7 @@ def get_read_block_error(path: str) -> Optional[str]:
     ``agent.read_deny_index``.
     """
     from agent.read_deny_index import read_block_error
-    return read_block_error(path)
+    return read_block_error(path, project_env=project_env)
 
 
 def raise_if_read_blocked(path: str) -> None:
