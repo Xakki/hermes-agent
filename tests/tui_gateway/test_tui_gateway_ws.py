@@ -275,6 +275,123 @@ def test_ws_context_breakdown_does_not_block_a_later_control_read(monkeypatch):
     assert log.index("done:session.context_breakdown") > log.index("done:session.control.read")
 
 
+def test_ws_transcript_runs_during_same_chat_compression(monkeypatch):
+    """The transcript can bypass compression, but the next ordered frame in that chat must wait."""
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    sent, log, release = [], [], threading.Event()
+
+    def fake_dispatch(req, transport):
+        method = req.get("method")
+        log.append(f"dispatch:{method}")
+        if method == "session.mutate":
+            release.wait(5)
+        log.append(f"done:{method}")
+        return {"jsonrpc": "2.0", "id": req.get("id"), "result": {"method": method}}
+
+    def fake_close_sessions(transport, end_reason):
+        log.append("teardown")
+        return 0, 0
+
+    monkeypatch.setattr(server, "dispatch", fake_dispatch)
+    monkeypatch.setattr(server, "_close_sessions_for_transport", fake_close_sessions)
+    inbound: asyncio.Queue = asyncio.Queue()
+
+    class FakeWS:
+        async def accept(self):
+            pass
+
+        async def send_text(self, line):
+            sent.append(json.loads(line))
+
+        async def receive_text(self):
+            frame = await inbound.get()
+            if frame is None:
+                raise ws_mod._WebSocketDisconnect()
+            return json.dumps(frame)
+
+        async def close(self):
+            pass
+
+    ids = lambda: [f.get("id") for f in sent if "id" in f]
+
+    async def scenario():
+        task = asyncio.create_task(ws_mod.handle_ws(FakeWS()))
+        try:
+            mutate = _rpc("mutate", "session.mutate")
+            mutate["params"]["operation"] = "compress"
+            for frame in (mutate, _rpc("read", "session.transcript"), _rpc("after", "fast")):
+                frame["params"]["session_id"] = "live"
+                inbound.put_nowait(frame)
+            assert await _wait_for(lambda: "read" in ids()), (
+                f"transcript waited for same-chat compression; sent ids={ids()}")
+            assert "done:session.mutate" not in log
+            assert "dispatch:fast" not in log
+        finally:
+            release.set()
+        assert await _wait_for(lambda: {"mutate", "read", "after"} <= set(ids()))
+        inbound.put_nowait(None)
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(scenario())
+    assert log.index("dispatch:session.transcript") < log.index("done:session.mutate")
+    assert log.index("done:session.mutate") < log.index("dispatch:fast")
+    assert ids().index("read") < ids().index("after")
+
+
+def test_ws_server_shutdown_cancels_the_in_flight_serial_dispatch(monkeypatch):
+    """Server shutdown (the handle_ws task cancelled) must cancel the in-flight serial dispatch
+    task instead of waiting out its handler: teardown stays bounded when the handler never ends."""
+    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    sent, log, release = [], [], threading.Event()
+
+    def fake_dispatch(req, transport):
+        method = req.get("method")
+        log.append(f"dispatch:{method}")
+        release.wait(5)
+        log.append(f"done:{method}")
+        return {"jsonrpc": "2.0", "id": req.get("id"), "result": {"method": method}}
+
+    def fake_close_sessions(transport, end_reason):
+        log.append("teardown")
+        return 0, 0
+
+    monkeypatch.setattr(server, "dispatch", fake_dispatch)
+    monkeypatch.setattr(server, "_close_sessions_for_transport", fake_close_sessions)
+    inbound: asyncio.Queue = asyncio.Queue()
+
+    class FakeWS:
+        async def accept(self):
+            pass
+
+        async def send_text(self, line):
+            sent.append(json.loads(line))
+
+        async def receive_text(self):
+            frame = await inbound.get()
+            if frame is None:
+                raise ws_mod._WebSocketDisconnect()
+            return json.dumps(frame)
+
+        async def close(self):
+            pass
+
+    async def scenario():
+        task = asyncio.create_task(ws_mod.handle_ws(FakeWS()))
+        try:
+            inbound.put_nowait(_rpc("mutate", "session.mutate"))
+            assert await _wait_for(lambda: "dispatch:session.mutate" in log)
+            task.cancel()
+            # The cancelled connection ends with CancelledError; only a TIMEOUT here is a failure
+            # (teardown waited out the handler instead of cancelling the in-flight dispatch).
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+        finally:
+            release.set()
+        assert "teardown" in log
+
+    asyncio.run(scenario())
+
+
 def test_ws_disconnect_teardown_waits_for_in_flight_dispatch(monkeypatch):
     """A client that drops while a handler runs must not have its sessions torn down under that handler, and
     frames it sent before dropping are still dispatched (as the serial read loop did)."""

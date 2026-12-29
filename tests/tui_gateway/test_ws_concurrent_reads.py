@@ -100,10 +100,12 @@ def lanes(monkeypatch):
     return built
 
 
-async def serial_lane_holds(lanes, head, queued):
-    """Checkpoint: *head* runs with *queued* ordered frames still waiting behind it."""
-    return await settle(lambda: bool(lanes) and [req["id"] for req in lanes[0].frames.values()][:1] == [head]
-                        and len(lanes[0].frames) == queued + 1)
+async def serial_lane_holds(lanes, log, head, *behind):
+    """Wait until every expected frame is admitted and only the head is running."""
+    return await settle(lambda: bool(lanes)
+                        and [req["id"] for req in lanes[0].frames.values()] == [head, *behind]
+                        and f"start:{head}" in log and f"done:{head}" not in log
+                        and all(f"start:{req_id}" not in log for req_id in behind))
 
 
 def rpc(req_id, method="session.context_breakdown", **params):
@@ -255,7 +257,7 @@ async def test_a_control_read_finishes_before_the_pause_sent_after_it(rig, lanes
     sock.inbound.put_nowait(rpc("read", "session.control.read"))
     sock.inbound.put_nowait(rpc("pause", "command.dispatch"))
     try:
-        assert await serial_lane_holds(lanes, "read", queued=1), log
+        assert await serial_lane_holds(lanes, log, "read", "pause"), log
     finally:
         release.set()
     assert await settle(lambda: "done:pause" in log), log
@@ -278,7 +280,7 @@ async def test_a_burst_read_that_may_write_keeps_arrival_order(rig, lanes, reque
     sock.inbound.put_nowait(rpc("read", "commands.catalog", session_id="cold"))
     sock.inbound.put_nowait(rpc("write", "session.mutate"))
     try:
-        assert await serial_lane_holds(lanes, "read", queued=1), log
+        assert await serial_lane_holds(lanes, log, "read", "write"), log
     finally:
         release.set()
     assert await settle(lambda: "done:write" in log), log
@@ -310,7 +312,7 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
     for frame in (rpc("write", "session.mutate"), rpc("read", "commands.catalog"), rpc("submit", "prompt.submit")):
         sock.inbound.put_nowait(frame)
     try:
-        assert await serial_lane_holds(lanes, "write", queued=2), log
+        assert await serial_lane_holds(lanes, log, "write", "read", "submit"), log
     finally:
         release.set()
     assert await settle(lambda: "done:submit" in log and "done:read" in log), log
@@ -566,3 +568,23 @@ async def test_new_chat_on_a_starting_profile_waits_for_the_change_before_it(rig
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert started(log) == ["shell", "set", "list", "new"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_and_transcript_wait_for_an_ordinary_write(rig, owner, lanes):
+    """Both reads must observe the preceding write, even on an owner socket."""
+    sock, gates, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("write", "session.mutate"), rpc("catalog", "commands.catalog"),
+                  rpc("read", "session.transcript")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await serial_lane_holds(lanes, log, "write", "catalog", "read"), log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:catalog" in log and "done:read" in log), log
+    assert log.index("done:write") < log.index("start:catalog")
+    assert log.index("done:write") < log.index("start:read")
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
