@@ -13,6 +13,7 @@ from contextvars import ContextVar, Token
 from typing import Iterator, Mapping, MutableMapping, overload
 
 _DELEGATED_CHILD_CONTEXT: ContextVar[bool] = ContextVar("hermes_delegated_child_context", default=False)
+_DELEGATED_CHILD_SESSION: ContextVar[str | None] = ContextVar("hermes_delegated_child_session", default=None)
 # The delegation's own id, fixed at entry: compression rotates the child's session id mid-run, and
 # resources scoped to the delegation (execute_code kernels) must keep one owner across rotations.
 _DELEGATION_ID: ContextVar[str] = ContextVar("hermes_delegation_id", default="")
@@ -35,6 +36,7 @@ def delegated_child_context(session_id: str | None = None, *, delegation_id: str
     construction calls ``set_current_session_id``). ``delegation_id`` (default *session_id*)
     names the delegation for :func:`current_delegation_id` and outlives session id rotations."""
     token = _DELEGATED_CHILD_CONTEXT.set(True)
+    child_token = _DELEGATED_CHILD_SESSION.set(session_id)
     id_token = _DELEGATION_ID.set(delegation_id or session_id or "")
     try:
         from gateway.session_context import scoped_current_session_id  # lazy: it calls is_delegated_child_context()
@@ -42,8 +44,13 @@ def delegated_child_context(session_id: str | None = None, *, delegation_id: str
         with scoped_current_session_id(session_id):
             yield
     finally:
+        _DELEGATED_CHILD_SESSION.reset(child_token)
         _DELEGATION_ID.reset(id_token)
         _DELEGATED_CHILD_CONTEXT.reset(token)
+
+
+def delegated_child_session():
+    return _DELEGATED_CHILD_SESSION.get()
 
 
 def is_delegated_child_context() -> bool:

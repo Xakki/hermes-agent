@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback, UninspectableEvent, on_event_delivered
+from hermes_cli.pre_tool_provenance import tracked_delivery
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -377,7 +378,16 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
+        event = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        delivery = tracked_delivery.get() if hook_name == "pre_tool_call" else None
+        if (delivery is not None and not delivery.started
+                and delivery.matches(kwargs.get('tool_name'), kwargs.get('tool_call_id'), kwargs.get('turn_id'))):
+            delivery.started = True
+            failed = []
+            results = self._run_hook_callbacks(event, failed=failed)
+            delivery.complete = not failed
+            return results
+        return self._run_hook_callbacks(event)
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""

@@ -124,6 +124,20 @@ test('canonical receipts preserve admission identity and replay restores fenced 
   expect(() => protocol.prepare('approval.respond', { session_id: 's', request_id: 'p', choice: 'once' })).toThrow('stale')
 })
 
+test('a detached approval remains answerable across execution changes and settles by exact id', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  const prompt = { kind: 'approval', prompt_id: 'p', execution_generation: 2, detached: true }
+  protocol.event({ type: 'session.info', session_id: 's', payload: { execution_generation: 3 } })
+  protocol.event({ type: 'approval.request', session_id: 's', payload: prompt })
+  const params = { session_id: 's', request_id: 'p', choice: 'deny' }
+  const response = { session_id: 's', execution_generation: 2, prompt_id: 'p', choice: 'deny' }
+  expect(protocol.prepare('approval.respond', params)).toEqual(response)
+  protocol.event({ type: 'approval.settled', session_id: 's', payload: { prompt_id: 'p', detached: true } })
+  expect(() => protocol.prepare('approval.respond', params)).toThrow('stale')
+  protocol.result('session.resume', {}, { session_id: 's', execution_generation: 4, prompts: [prompt] })
+  expect(protocol.prepare('approval.respond', params)).toEqual(response)
+})
+
 test('pending resume and live updates share the existing queue projection', () => {
   const protocol = new CanonicalDesktopProtocol()
   const pending = [{ admission_id: 'a', input_id: 'original', text: 'queued text', status: 'queued' }]
