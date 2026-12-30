@@ -106,6 +106,7 @@ export interface ApprovalJob {
 
 export interface ApprovalReq {
   sharedControl?: SharedControl
+  deadlineMs?: number
   // false when the backend won't honor a permanent allow → hide "Always allow".
   allowPermanent?: boolean
   choices?: string[]
@@ -135,6 +136,7 @@ export interface ConfirmReq {
 
 export interface ClarifyQuestion {
   choices: string[] | null
+  optionIds?: string[]
   multiSelect?: boolean
   qid: string
   question: string
@@ -142,11 +144,13 @@ export interface ClarifyQuestion {
 
 export interface ClarifyReq {
   sharedControl?: SharedControl
+  deadlineMs?: number
   requestId: string
   questions: ClarifyQuestion[]
   /** Answers already locked server-side (qid → answer): seeded from the
    *  reconnect replay, updated as the user locks each question. */
   answers?: Record<string, string>
+  timeoutLabels?: Record<string, string>
 }
 
 /** A collapsed paste in a sent user message: the chip shown and the text the model got. */

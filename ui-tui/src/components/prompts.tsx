@@ -64,6 +64,31 @@ export const approvalCard = (req: ApprovalReq): ApprovalCard =>
 
 const CMD_PREVIEW_LINES = 10
 
+function PromptDeadline({ deadlineMs, t }: { deadlineMs: number; t: Theme }) {
+  const T = useT()
+  const [clock, setClock] = useState(Date.now)
+  const seconds = Math.max(0, Math.ceil((deadlineMs - clock) / 1000))
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const tick = () => {
+      const now = Date.now()
+
+      setClock(now)
+
+      if (now < deadlineMs) {
+        timer = setTimeout(tick, Math.min(1000, deadlineMs - now))
+      }
+    }
+
+    timer = setTimeout(tick, Math.max(0, Math.min(1000, deadlineMs - Date.now())))
+
+    return () => clearTimeout(timer)
+  }, [deadlineMs])
+
+  return <Text color={t.color.muted}>{T.prompt.secondsRemaining(seconds)}</Text>
+}
+
 /**
  * The page of wrapped command lines on screen. A command longer than one page
  * is paged with `v` (wrapping back to the top), so every line of what will run
@@ -420,6 +445,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
       <Text bold color={t.color.warn}>
         {card.title}
       </Text>
+      {req.deadlineMs !== undefined ? <PromptDeadline deadlineMs={req.deadlineMs} key={req.deadlineMs} t={t} /> : null}
 
       <Box flexDirection="column" paddingLeft={1}>
         {shown.map((line, i) => (
@@ -533,9 +559,13 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   const answeredCount = questions.filter(q => answers[q.qid] !== undefined).length
   const remainingCount = questions.length - answeredCount
 
-  const lockActive = (value: string) => {
+  const lockActive = (value: string, optionId?: string) => {
     if (activeQuestion) {
-      onQuestionAnswer(activeQuestion.qid, value)
+      if (optionId === undefined) {
+        onQuestionAnswer(activeQuestion.qid, value)
+      } else {
+        onQuestionAnswer(activeQuestion.qid, value, optionId)
+      }
       setSel(0)
       setCustom('')
       setTyping(false)
@@ -602,7 +632,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
       } else if (multi) {
         lockPicked(picked.length ? [] : [activeChoices[sel]!])
       } else if (activeChoices[sel]) {
-        lockActive(activeChoices[sel]!)
+        lockActive(activeChoices[sel]!, activeQuestion.optionIds?.[sel])
       }
 
       return
@@ -620,7 +650,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
       if (multi) {
         togglePick(activeChoices[n - 1]!)
       } else {
-        lockActive(activeChoices[n - 1]!)
+        lockActive(activeChoices[n - 1]!, activeQuestion.optionIds?.[n - 1])
       }
     }
   })
@@ -645,6 +675,8 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
         </Text>
       </Text>
 
+      {req.deadlineMs !== undefined ? <PromptDeadline deadlineMs={req.deadlineMs} key={req.deadlineMs} t={t} /> : null}
+
       {questions.map((q, i) => {
         const answer = answers[q.qid]
         const isActive = i === active
@@ -657,6 +689,14 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                 {marker} {q.question}
               </Text>
             </Text>
+
+            {req.timeoutLabels && answer === undefined ? (
+              <Box paddingLeft={2}>
+                <Text color={t.color.muted}>
+                  {T.prompt.clarify.timeoutPreview(req.timeoutLabels[q.qid] ?? T.prompt.clarify.noTimeoutSelection)}
+                </Text>
+              </Box>
+            ) : null}
 
             {answer !== undefined ? (
               // The locked answer on its own line, in the ok color, so the
@@ -782,7 +822,7 @@ interface ApprovalPromptProps {
 interface ClarifyPromptProps {
   cols?: number
   onCancel: () => void
-  onQuestionAnswer: (qid: string, s: string) => void
+  onQuestionAnswer: (qid: string, s: string, optionId?: string) => void
   req: ClarifyReq
   t: Theme
 }

@@ -742,7 +742,7 @@ export interface AppOverlaysProps {
   /** Text typed while a job suggestion has the keys: it goes to the composer. */
   onApprovalType: (text: string) => void
   onClarifyCancel: () => void
-  onClarifyQuestionAnswer: (qid: string, value: string) => void
+  onClarifyQuestionAnswer: (qid: string, value: string, optionId?: string) => void
   onActiveSessionSelect: (sessionId: string) => void
   onActiveSessionClose: (sessionId: string) => Promise<null | SessionCloseResponse>
   onModelSelect: (value: string) => void
