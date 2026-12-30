@@ -1154,8 +1154,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     const recoverSid = recoverSidRef?.current
 
     if (recoverSidRef && recoverSid) {
-      void resumeById(recoverSid).then(() => {
-        if (getUiState().sid && recoverSidRef.current === recoverSid) {
+      void resumeById(recoverSid).then(applied => {
+        if (applied && recoverSidRef.current === recoverSid) {
           recoverSidRef.current = null
         }
       })

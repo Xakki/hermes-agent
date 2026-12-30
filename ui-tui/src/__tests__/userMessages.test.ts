@@ -233,6 +233,20 @@ describe('isVersionSkewError', () => {
 })
 
 describe('slash.exec fallback policy', () => {
+  it('only treats an explicit legacy refusal as permission to dispatch again', () => {
+    expect(shouldFallbackToDispatch(new Error('skill command: use command.dispatch for /x'))).toBe(true)
+    expect(shouldFallbackToDispatch(new Error('gateway websocket closed (1006)'))).toBe(false)
+    expect(shouldFallbackToDispatch(new Error('reply lost'))).toBe(false)
+  })
+
+  it.each(['request timed out after 120s: slash.exec', 'slash worker timed out', 'slash worker closed pipe'])(
+    'warns to check the effect before repeating an ambiguous action: %s', message => {
+      const copy = describeSlashExecError('fixture-action', new Error(message))
+      expect(copy).not.toMatch(/try again/i)
+      expect(copy).toMatch(/check.*before/i)
+    }
+  )
+
   it('falls back to command.dispatch only for the two "slash.exec does not own this" 4018 refusals', () => {
     expect(
       shouldFallbackToDispatch(new JsonRpcGatewayError('skill command: use command.dispatch for /x', { code: 4018 }))

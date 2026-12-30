@@ -531,7 +531,8 @@ export const coreCommands: SlashCommand[] = [
     help: 'view gateway logs',
     name: 'logs',
     run: (arg, ctx) => {
-      const text = ctx.gateway.gw.getLogTail(Math.min(80, Math.max(1, parseInt(arg, 10) || 20)))
+      const limit = Math.min(80, Math.max(1, parseInt(arg, 10) || 20))
+      const text = ctx.gateway.gw.getLogTail(limit, { timestamps: true })
 
       text
         ? ctx.transcript.page(text, t('slashCmd.core.logs.pageTitle'))

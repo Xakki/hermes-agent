@@ -228,6 +228,14 @@ export const describeShellExecError = (err: unknown): string => {
   return describeRpcError(err)
 }
 
+/** Only a refusal for the requested runtime, never an ownership error or a missing stored chat. */
+export const isMissingRuntime = (err: unknown, sid: string): boolean => {
+  const { code, message } = rpcShape(err)
+  const reported = (err as { data?: { session_id?: unknown } } | null)?.data?.session_id
+
+  return code === RPC_SESSION_NOT_FOUND && message === 'session not found' && (reported === undefined || reported === sid)
+}
+
 /** The slash worker (built-in command helper) failed; name the command, not the helper. */
 export const describeSlashExecError = (command: string, err: unknown): string => {
   const { message } = rpcShape(err)
@@ -273,9 +281,8 @@ export const shouldFallbackToDispatch = (err: unknown): boolean => {
     return false
   }
 
-  // Legacy/attached backends without a code: keep the historical behaviour
-  // unless the text is unmistakably a helper failure.
-  return !/slash worker|timed out|not connected|not running/.test(message ?? '')
+  // A lost reply is also code-less. Only explicit legacy handoffs authorize another send.
+  return NOT_MINE_REFUSAL_RE.test(message ?? '') || /^skill command(?:: use command\.dispatch)?$/.test(message ?? '')
 }
 
 // ── Turn failures (message.complete status=error) ─────────────────────────

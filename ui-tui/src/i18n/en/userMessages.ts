@@ -47,6 +47,7 @@ export const userMessagesEn = {
       methodUnavailable: (method: string) => `This Hermes backend does not provide ${method}, so that was not done.`,
       versionSkew:
         'The terminal UI and the Hermes backend are out of sync (different versions). Run /update, or exit and run `hermes update`, then start the TUI again.',
+      reopeningSession: 'This session is no longer attached. Reopening its history without repeating the command.',
       sessionNotFound:
         'This chat is no longer attached to the backend (it was idle or the backend restarted). Your history is saved: type /resume to reopen it.',
       /** The owner refused a control on a chat whose launch API key changed or was removed. */
@@ -59,17 +60,17 @@ export const userMessagesEn = {
       notConnected:
         'Hermes is not connected right now, so that was not sent. It reconnects automatically; wait a moment and try again, or type /logs if this persists.',
       noReply:
-        'Hermes is taking too long to answer; it may be busy. Wait a moment and try again; if it keeps happening, type /logs and report the last lines.',
-      disconnected: 'Lost the connection to Hermes. It reconnects automatically; wait a moment and try again.',
+        'Hermes is taking too long to answer; it may be busy. Check what happened before repeating the action. Type /logs for details.',
+      disconnected: 'Lost the connection to Hermes. It reconnects automatically. Check what happened before repeating the action.',
       connectionChanged: 'Hermes reconnected while this was in progress. Try again.',
       unreachable: 'Hermes is not reachable. If it does not come back, quit and run `hermes doctor`.',
       restarting: 'Hermes is restarting. Wait a moment and try again.',
       /** `{0}` = slash command name without the slash. */
       slashTimedOut: (command: string) =>
-        `/${command} did not finish: the command helper timed out. Try again; if it keeps happening, type /logs and report the last lines.`,
+        `/${command} did not finish: the command helper timed out. Check what happened before repeating the command. Type /logs for details.`,
       /** `{0}` = slash command name without the slash. */
       slashCrashed: (command: string) =>
-        `/${command} did not finish: the command helper crashed. Try again; type /logs for the trace.`
+        `/${command} did not finish: the command helper crashed. Check what happened before repeating the command. Type /logs for details.`
     },
 
     turn: {

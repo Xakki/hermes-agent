@@ -951,6 +951,108 @@ describe('GatewayClient websocket attach mode', () => {
     gw.kill()
   })
 
+  it.each(['stall', 'progress', 'generation'])('RPC progress with a live heartbeat: %s', async scenario => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-03-01T00:00:00.000Z'))
+    process.env.HERMES_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws'
+    const gw = new GatewayClient()
+    const events: string[] = []
+    gw.on('event', event => events.push(event.type))
+    type Socket = InstanceType<typeof FakeWebSocket>
+    const frames = (socket: Socket) => socket.sent.map(raw => JSON.parse(raw) as { id: string; method: string })
+    const reply = (socket: Socket, id: string, error = false) => socket.message(JSON.stringify({
+      jsonrpc: '2.0', id, ...(error ? { error: { code: 4001, message: 'private-error' } } : { result: {} })
+    }))
+    const tick = () => vi.advanceTimersByTimeAsync(0)
+    const attach = async () => {
+      gw.start()
+      gw.drain()
+      const socket = FakeWebSocket.instances.at(-1)!
+      socket.open()
+      socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
+        type: 'gateway.ready', payload: { heartbeat: true, session_authority: true }
+      } }))
+      await tick()
+      expect(frames(socket).some(frame => frame.method === 'runtime.describe')).toBe(true)
+      for (const frame of frames(socket)) { reply(socket, frame.id) }
+      await tick()
+      expect(events.at(-1)).toBe('gateway.ready')
+      return socket
+    }
+    const log = () => gw.getLogTail(100, { timestamps: true })
+    const warnings = () => log().split('\n').filter(line => line.includes('RPC stalled'))
+    const expire = async (socket: Socket, method: string, during?: () => Promise<void>) => {
+      const expired = expect(gw.request(method, { command: 'private-arg', session_id: 'private-sid' }))
+        .rejects.toThrow(`request timed out after 120s: ${method}`)
+      await tick()
+      await during?.()
+      let seen = socket.sent.length
+      for (let ms = 0; ms < 120_000; ms += WS_HEARTBEAT_INTERVAL_MS) {
+        await vi.advanceTimersByTimeAsync(WS_HEARTBEAT_INTERVAL_MS)
+        const ping = frames(socket).slice(seen).find(frame => frame.method === 'gateway.ping')!
+        reply(socket, ping.id)
+        socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', payload: { text: 'private-event' } } }))
+        seen = socket.sent.length
+      }
+      await expired
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN)
+    }
+    const progress = async (socket: Socket, error = false) => {
+      const result = gw.request('session.list').catch(() => null)
+      await tick()
+      const call = frames(socket).at(-1)!
+      expect(call.method).toBe('session.list')
+      reply(socket, call.id, error)
+      await result
+    }
+
+    try {
+      const socket = await attach()
+      await expire(socket, 'slash.exec')
+      expect(warnings()).toHaveLength(0)
+      if (scenario === 'progress') {
+        await expire(socket, 'config.get', () => progress(socket))
+        await expire(socket, 'config.get')
+        await progress(socket, true)
+        await expire(socket, 'delegation.status')
+        expect(warnings()).toHaveLength(0)
+        expect(log()).not.toContain('RPC progress resumed')
+      } else if (scenario === 'generation') {
+        const current = await attach()
+        await expire(current, 'config.get')
+        expect(warnings()).toHaveLength(0)
+        const pending = gw.request('session.list').catch(() => null)
+        await tick()
+        reply(socket, frames(current).at(-1)!.id)
+        await expire(current, 'config.get')
+        await pending
+        expect(warnings()).toHaveLength(1)
+        const cancelled = gw.request('slash.exec').catch(() => null)
+        await tick()
+        gw.kill()
+        await cancelled
+        await vi.advanceTimersByTimeAsync(120_000)
+        expect(warnings()).toHaveLength(1)
+        expect(log()).not.toContain('RPC progress resumed')
+      } else {
+        await expire(socket, 'config.get')
+        expect(warnings()).toEqual(['2026-03-01T00:04:00.000Z [protocol] RPC stalled: slash.exec 120000ms, config.get 120000ms'])
+        reply(socket, frames(socket).find(frame => frame.method === 'slash.exec')!.id)
+        await expire(socket, 'delegation.status')
+        expect(warnings()).toHaveLength(1)
+        expect(log()).not.toContain('RPC progress resumed')
+        await progress(socket, true)
+        expect(log()).toContain('[protocol] RPC progress resumed: session.list 0ms')
+        await expire(socket, 'config.get')
+        await expire(socket, 'spawn_tree.save')
+        expect(warnings()).toHaveLength(2)
+        expect(log().match(/RPC progress resumed/g)).toHaveLength(1)
+        expect(FakeWebSocket.instances).toHaveLength(1)
+      }
+      expect(log()).not.toContain('private-')
+    } finally { gw.kill(); vi.useRealTimers() }
+  })
+
   it('keeps a healthy idle websocket open when heartbeat acknowledgements arrive (issue #32997)', async () => {
     vi.useFakeTimers()
     process.env.HERMES_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws?token=abc'

@@ -11,7 +11,7 @@ import { tuiOffersSlashCommand } from '../app/slashOffer.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import type * as EnvModule from '../config/env.js'
 import { toTranscriptMessages } from '../domain/messages.js'
-import type { GatewayClient } from '../gatewayClient.js'
+import { GatewayClient } from '../gatewayClient.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 import * as ClipboardModule from '../lib/clipboard.js'
@@ -119,6 +119,33 @@ describe('createSlashHandler', () => {
 
     const [update] = ctx.transcript.setHistoryItems.mock.calls[0]!
     expect(update(rows)).toEqual(kept)
+  })
+
+  it('/logs displays UTC milliseconds from capture time without changing the raw diagnostic tail', () => {
+    vi.useFakeTimers()
+    const ctx = buildCtx()
+    const gw = new GatewayClient()
+    vi.spyOn(gw, 'request').mockResolvedValue({})
+
+    try {
+      vi.setSystemTime(new Date('2026-03-01T23:59:59.987Z'))
+      gw.recordLog('[lifecycle] attached')
+      vi.advanceTimersByTime(20)
+      gw.recordLog('backend error')
+      vi.advanceTimersByTime(5000)
+
+      createSlashHandler({
+        ...ctx,
+        gateway: { gw, rpc: async () => null }
+      })('/logs 2')
+      expect(ctx.transcript.page).toHaveBeenCalledWith(
+        '2026-03-01T23:59:59.987Z [lifecycle] attached\n2026-03-02T00:00:00.007Z backend error',
+        expect.any(String)
+      )
+      expect(gw.getLogTail(2)).toBe('[lifecycle] attached\nbackend error')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('opens the unified sessions overlay for /resume', () => {
@@ -877,7 +904,7 @@ describe('createSlashHandler', () => {
           getLogTail: vi.fn(() => ''),
           request: vi.fn((method: string) => {
             if (method === 'slash.exec') {
-              return Promise.reject(new Error('no'))
+              return Promise.reject(new Error('skill command: use command.dispatch for /zzz'))
             }
 
             if (method === 'command.dispatch') {
