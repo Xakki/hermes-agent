@@ -1,6 +1,11 @@
 """Defaults for native user interaction and the clarify wait."""
 
-INTERACTION_DEFAULTS = {"clarify_timeout_policy": "none", "menu": []}
+INTERACTION_DEFAULTS = {
+    "clarify_timeout_policy": "none",
+    "next_action_enabled": False,
+    "show_countdown": True,
+    "menu": [],
+}
 
 # Max seconds any surface (CLI, TUI/Desktop, messaging gateway) blocks an agent awaiting a
 # clarify-tool reply; then it unblocks with "[user did not respond within Xm]". 0 or less =

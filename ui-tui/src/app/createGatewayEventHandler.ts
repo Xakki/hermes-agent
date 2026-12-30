@@ -46,6 +46,7 @@ import { cancelServerRequest, updateRequestDeadline } from './gatewayRequestEven
 import { reportGatewayStartTimeout } from './gatewayStartTimeout.js'
 import type { GatewayEventHandlerContext, NoticeLevel } from './interfaces.js'
 import { applyControlSnapshot } from './loopStatus.js'
+import { closeNextAction, handleNextActionEvent } from './nextAction.js'
 import { getOverlayState, patchOverlayState } from './overlayStore.js'
 import { takePastes } from './pasteStore.js'
 import { markBubbleShown, newlyStartedRows } from './pendingBubbles.js'
@@ -1312,17 +1313,20 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return true
     }
 
-    return settleSharedPrompt(ev) || refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog)
+    return (
+      settleSharedPrompt(ev) ||
+      refreshSlashCatalogOnSkillsChange(ev, rpc, setCatalog) ||
+      handleNextActionEvent(ev, sid, rpc, sys)
+    )
   }
 
   return (ev: AnyGatewayEvent) => {
-    const sid = getUiState().sid
+    const { sid, info: current } = getUiState()
 
     if (ev.session_id && sid && ev.session_id !== sid && !ev.type.startsWith('gateway.')) {
       return
     }
 
-    const current = getUiState().info
     const genericError = isGenericErrorEvent(ev)
 
     if (fenceLifecycleEvent(ev, current, genericError)) {
@@ -1436,6 +1440,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'message.start':
+        closeNextAction()
         resetAgentsNudgeTurnState()
         writeHeldOutcomes(sys) // the last turn ended without its message.complete
         turnController.startMessage()
