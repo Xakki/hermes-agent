@@ -124,6 +124,48 @@ def _persist_lock(agent):
     return nullcontext() if lock is None else lock
 
 
+def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: str) -> bool:
+    """Persist ``composed`` onto an already-committed user row before sending it.
+
+    Mid-turn compaction commits its summary / restatement row to ``state.db`` with
+    ``api_content = NULL`` and ``_db_persisted = True``, so later flushes skip it.
+    Mirroring ``_stamp_api_content_sidecar``, write the exact bytes via the row-addressed
+    CAS before sending; return ``False`` (caller sends the committed bare content that
+    the next turn will replay) if the store refuses or cannot address the row.
+    """
+    if not msg.get(_DB_PERSISTED_MARKER) or getattr(agent, "api_mode", None) == "codex_app_server":
+        return True
+
+    with _persist_lock(agent):
+        _db = getattr(agent, "_session_db", None)
+        if _db is None:
+            msg["api_content"] = composed
+            return True
+        if getattr(agent, "_persist_disabled", False):
+            return False
+        row_id = msg.get("_row_id")
+        if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
+            return False
+        from agent.agent_init_session import agent_interface
+
+        store = agent_interface(agent)
+        target = store.messages if store is not None else _db
+        setter = getattr(target, "set_message_api_content", None)
+        if not callable(setter):
+            return False
+        try:
+            updated = bool(setter(agent.session_id, row_id, msg.get("content"), composed))
+        except Exception:
+            logging.getLogger("agent.turn_context").warning(
+                "mid-turn api_content backfill failed for session=%s row_id=%s",
+                getattr(agent, "session_id", None) or "none", row_id, exc_info=True,
+            )
+            return False
+        if updated:
+            msg["api_content"] = composed
+        return updated
+
+
 def adopt_unanswered_turn(
     history: list[dict[str, Any]], query: Any, agent: Any, *,
     expected_uids: Optional[tuple[Optional[str], ...]] = None,

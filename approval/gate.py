@@ -56,7 +56,7 @@ from approval.floors import (
 from approval.gateway_wait import _await_gateway_decision, _identity_digest
 from approval.notify_lease import is_local_review_child
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
-from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
+from approval.prompt import _gateway_command_prompt, _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
 logger = logging.getLogger(__name__)
 # Frozen at import: reading os.environ per call would let any skill running in the process set
@@ -1336,28 +1336,6 @@ def _gateway_nonhuman_refusal(spec: _GateSpec, decision: dict, pattern_key: str,
                           noun=spec.noun, approval_provenance="owning_parent_model")
         return {**refusal, "user_summary": "The parent agent declined the command; it did not run."}
     return None
-
-def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
-                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None, file_diff: dict | None = None) -> dict:
-    """Build display fields from already-redacted command and description."""
-    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-    # permanent or session scope.
-    data = {
-        "command": command, "pattern_key": pattern_key,
-        "pattern_keys": pattern_keys, "description": description,
-        "allow_permanent": allow_permanent,
-        "allow_session": not one_shot,
-        "why": why, "effect": effect, **({"file_diff": file_diff} if file_diff else {}),
-    }
-    if runs_on:
-        data["runs_on"] = runs_on
-        if boundary:
-            data["boundary"] = boundary
-    if smart_denied:
-        data["smart_denied"] = True
-    return data
 
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],

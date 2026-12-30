@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from approval import gate
 from approval import context as approval_context
 from approval.boundary import boundary_facts
-from approval.gate import _gateway_command_prompt
+from approval.prompt import _gateway_command_prompt
 
 _AUTO = "/root/.hermes/"
 

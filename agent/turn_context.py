@@ -1844,51 +1844,6 @@ def build_turn_context(
     )
 
 
-def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: str) -> bool:
-    """Persist ``composed`` onto an already-committed user row before sending it.
-
-    Mid-turn compaction commits its summary / restatement row to ``state.db`` with
-    ``api_content = NULL`` and ``_db_persisted = True``, so later flushes skip it.
-    Mirroring ``_stamp_api_content_sidecar``, write the exact bytes via the row-addressed
-    CAS before sending; return ``False`` (caller sends the committed bare content that
-    the next turn will replay) if the store refuses or cannot address the row.
-    """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-
-    if not msg.get(_DB_PERSISTED_MARKER) or getattr(agent, "api_mode", None) == "codex_app_server":
-        return True
-    from agent.session_persistence import _persist_lock
-
-    with _persist_lock(agent):
-        _db = _turn_session_db(agent)
-        if _db is None:
-            msg["api_content"] = composed
-            return True
-        if getattr(agent, "_persist_disabled", False):
-            return False
-        row_id = msg.get("_row_id")
-        if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
-            return False
-        from agent.agent_init_session import agent_interface
-
-        store = agent_interface(agent)
-        target = store.messages if store is not None else _db
-        setter = getattr(target, "set_message_api_content", None)
-        if not callable(setter):
-            return False
-        try:
-            updated = bool(setter(agent.session_id, row_id, msg.get("content"), composed))
-        except Exception:
-            logger.warning(
-                "mid-turn api_content backfill failed for session=%s row_id=%s",
-                getattr(agent, "session_id", None) or "none", row_id, exc_info=True,
-            )
-            return False
-        if updated:
-            msg["api_content"] = composed
-        return updated
-
-
 def _request_context_row(agent: Any, messages: list, has_context: Any) -> Any:
     """The row that carries this turn's ephemeral context on the wire when no row proves the turn: the request's
     final user message when first chosen, kept for every later iteration while that row is still in the
@@ -1920,6 +1875,7 @@ def build_api_messages(
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
     from agent.compaction.assembly import canonicalize_replay_history
+    from agent.session_persistence import _backfill_committed_api_content
 
     if getattr(agent, "_memory_note_superseded", False) and isinstance(plugin_user_context, str):
         plugin_user_context = without_memory_note(plugin_user_context)

@@ -34,6 +34,13 @@ const PROMPT_METHODS = new Set([
 const strList = (v: unknown): null | string[] =>
   Array.isArray(v) && v.length > 0 ? v.filter((c): c is string => typeof c === 'string') : null
 
+const promptTimeoutLabels = (v: unknown): Record<string, string> =>
+  v && typeof v === 'object'
+    ? Object.fromEntries(Object.entries(v).flatMap(([qid, choice]) =>
+        choice && typeof choice === 'object' && 'label' in choice && typeof choice.label === 'string'
+          ? [[qid, choice.label]] : []))
+    : {}
+
 /**
  * The Ink TUI's answer to the backend's server→client requests
  * (`tui_gateway/server_requests.py`). Each method opens its overlay card;
@@ -109,11 +116,7 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             : {}
 
         const deadlineMs = promptDeadlineMs(p.deadline_ms)
-        const timeoutLabels = p.timeout_choices && typeof p.timeout_choices === 'object'
-          ? Object.fromEntries(Object.entries(p.timeout_choices).flatMap(([qid, choice]) =>
-              choice && typeof choice === 'object' && 'label' in choice && typeof choice.label === 'string'
-                ? [[qid, choice.label]] : []))
-          : {}
+        const timeoutLabels = promptTimeoutLabels(p.timeout_choices)
 
         patchOverlayState({
           clarify: {

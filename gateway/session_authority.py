@@ -1612,21 +1612,12 @@ class SessionAuthority:
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)
-            from gateway.session_queue_batch import claim_ready, compile_claim, ready_batch
+            from gateway.session_queue_batch import claim_ready, compile_claim, hosted_head_ready, ready_batch
             batch = await ready_batch(self, ref, live, pending)
             prepared = compile_claim(first, batch)
             if first is not None and live.source.platform == Platform.LOCAL:
                 if first['request_id'].startswith('hosted:'):
-                    from gateway.session_hosted_transport import check_remote_hosted_admission
-                    if not await asyncio.to_thread(check_remote_hosted_admission, self, ref, first):
-                        service = getattr(self, 'hosted_room_service', None)
-                        if service is None:
-                            raise AuthorityRefusal('permission_denied')
-                        await asyncio.to_thread(service.check_admission, ref, first)
-                    # Cancellation may advance the FIFO while the source owner is awaited;
-                    # the successor must earn its own reauthorization, not inherit this one.
-                    current = await store.aio.admissions.get(admission_id=first['admission_id'])
-                    if current is None or current.status != 'queued':
+                    if not await hosted_head_ready(self, store, ref, first):
                         return False, first
                 if private_review:
                     checked_detached_review(self, ref, live, first)

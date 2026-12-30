@@ -79,6 +79,19 @@ async def _validate(authority, ref, live, row):
         check_local_input(authority, ref, row)
 
 
+async def hosted_head_ready(authority, store, ref, first) -> bool:
+    from gateway.session_hosted_transport import check_remote_hosted_admission
+    if not await asyncio.to_thread(check_remote_hosted_admission, authority, ref, first):
+        service = getattr(authority, 'hosted_room_service', None)
+        if service is None:
+            raise AuthorityRefusal('permission_denied')
+        await asyncio.to_thread(service.check_admission, ref, first)
+    # Cancellation may advance the FIFO while the source owner is awaited;
+    # the successor must earn its own reauthorization, not inherit this one.
+    current = await store.aio.admissions.get(admission_id=first['admission_id'])
+    return current is not None and current.status == 'queued'
+
+
 async def ready_batch(authority, ref, live, pending):
     """Preflight every follower. A refusal is the follower's, never the head's."""
     queued = [r for r in pending if r['status'] == 'queued']
