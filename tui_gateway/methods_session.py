@@ -5,6 +5,7 @@ helpers (``_sessions``, ``_ok``, ``_err``, ...) bare; module-level helpers are p
 server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 
 import contextlib
+import logging
 import typing
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -12,6 +13,8 @@ from .resume import child_history as _resume_child_history, read_with_retry as _
 
 if typing.TYPE_CHECKING:
     _enrich_listed_git_meta: typing.Callable[[typing.Any, list[dict]], None]
+    # Installed by bind_module against the owning server namespace.
+    logger: logging.Logger
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -136,16 +139,6 @@ def _auto_resume_denied_source(row: dict) -> bool:
     the user actually opened. Human-facing listings keep showing them (they may be a
     real session awaiting repair); only the pick-a-session-for-me paths skip them."""
     return _denied_source(row) or (row.get("source") or "").strip().lower() == "unknown"
-
-
-def _listing_rows(persistence, limit: int, **kwargs) -> list:
-    """Human-facing listing rows (most recent first), deny-list applied; scanned through ``open_long_read``."""
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    from persistence_assembly import open_long_read
-    with open_long_read(persistence) as reader:
-        entries = reader.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
-                                                SessionWindow(limit=limit), compact_rows=True)
-    return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
 
 
 def _snapshot_sessions(rid):
@@ -450,16 +443,20 @@ def _(rid, params: dict, persistence) -> dict:
         limit = int(params.get("limit", 200) or 200)
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
-        from hermes_cli.session_listing import show_subagent_sessions
+        from hermes_cli.session_listing import query_recent_session_rows, show_subagent_sessions
 
         # ``sessions.show_subagents`` (the store's own profile config) re-admits delegate runs (#97202).
         include_subagents = show_subagent_sessions(persistence.scope.profile_dir)
-        rows = _listing_rows(persistence, max(limit * 2, 200), include_hidden=_flag(params, "include_hidden"),
-                             include_subagents=include_subagents)[:limit]
+        rows = query_recent_session_rows(persistence, max(limit * 2, 200), denied=_denied_source,
+                                         logger=logger, include_hidden=_flag(params, "include_hidden"),
+                                         include_subagents=include_subagents)[:limit]
         _enrich_listed_git_meta(persistence, rows)
         # No live_message_count on bulk listings: each count scans a session's history.
-        return _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
+        result = _ok(rid, {"sessions": [_session_row_summary(s) for s in rows]})
+        logger.info("session.list completed output_count=%d", len(rows))
+        return result
     except Exception as e:
+        logger.warning("session.list failed error_type=%s", type(e).__name__)
         return _err(rid, 5006, str(e))
 
 
@@ -469,10 +466,10 @@ def _(rid, params: dict) -> dict:
     plus ``source='unknown'`` guard placeholders, #54320); errors fold into ``session_id: null``."""
     with _profile_db(params) as db, _persistence_for(db) as persistence:
         try:
+            from hermes_cli.session_listing import query_recent_session_rows
+
             # Generous over-fetch: many denied rows must not yield a false "none".
-            rows = ([row for row in _listing_rows(persistence, 200)
-                     if not _auto_resume_denied_source(row)]
-                    if persistence is not None else [])
+            rows = (query_recent_session_rows(persistence, 200, denied=_auto_resume_denied_source) if persistence is not None else [])
             for row in rows[:1]:
                 return _ok(rid, {"session_id": row.get("id"), "title": row.get("title") or "",
                                  "started_at": row.get("started_at") or 0, "source": row.get("source") or ""})

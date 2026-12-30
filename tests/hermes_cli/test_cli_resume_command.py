@@ -1,3 +1,4 @@
+import logging
 import os
 from unittest.mock import MagicMock, patch
 
@@ -23,6 +24,59 @@ def _make_cli():
 
 
 class TestCliResumeCommand:
+    def test_recent_session_listing_logs_counts_without_session_content(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.return_value = [{
+            "id": "synthetic-session", "title": "PRIVATE_TITLE", "preview": "PRIVATE_PREVIEW",
+            "source": "cli", "last_active": 1,
+        }]
+        cli_obj._session_db = db
+        caplog.set_level(logging.DEBUG, logger="cli")
+
+        rows = cli_obj._list_recent_sessions()
+        record = next((r for r in caplog.records if "/resume diagnostics" in r.getMessage()), None)
+        assert record is not None
+        assert len(rows) == 1
+        # Counters only — asserted on the real record, never an exact prose match.
+        assert "visible_count=1" in record.getMessage()
+        assert "'cli': 1" in record.getMessage()
+        # No session content: no id, no title, no preview in the diagnostics record.
+        assert "synthetic-session" not in record.getMessage()
+        assert "PRIVATE_TITLE" not in record.getMessage()
+        assert "PRIVATE_PREVIEW" not in record.getMessage()
+
+    def test_recent_session_listing_counts_unlisted_sources_as_other(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.return_value = [
+            {"id": "sess_cli", "title": "Alpha", "source": "cli", "last_active": 1},
+            {"id": "sess_odd", "title": "Beta", "source": "mystery-thing", "last_active": 2},
+        ]
+        cli_obj._session_db = db
+        caplog.set_level(logging.DEBUG, logger="cli")
+
+        rows = cli_obj._list_recent_sessions()
+        record = next((r for r in caplog.records if "/resume diagnostics" in r.getMessage()), None)
+        assert record is not None
+        assert len(rows) == 2
+        assert "visible_count=2" in record.getMessage()
+        assert "'cli': 1" in record.getMessage()
+        assert "'other': 1" in record.getMessage()
+        # The raw stored source value never reaches the log — only the allowlist label.
+        assert "mystery-thing" not in record.getMessage()
+
+    def test_recent_session_listing_does_not_log_store_error_details(self, caplog):
+        cli_obj = _make_cli()
+        db = MagicMock()
+        db.list_sessions_rich.side_effect = ValueError("PRIVATE_STORE_DETAIL")
+        cli_obj._session_db = db
+        with caplog.at_level(logging.DEBUG, logger="cli"):
+            assert cli_obj._list_recent_sessions() == []
+
+        assert "listing_failed error_type=ValueError" in caplog.text
+        assert "PRIVATE_STORE_DETAIL" not in caplog.text
+
 
     def test_handle_resume_by_index_switches_to_numbered_session(self):
         cli_obj = _make_cli()
