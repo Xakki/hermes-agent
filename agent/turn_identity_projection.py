@@ -12,10 +12,49 @@ the uids this turn issued).
 from __future__ import annotations
 
 import copy
+import json
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
 from agent.message_metadata import current_turn_token
 from session_rules.turns import MESSAGE_UID, turn_row_index
+
+
+@dataclass(frozen=True)
+class _DetachedApprovalInput:
+    request_id: str
+
+    def __post_init__(self):
+        if type(self.request_id) is not str or len(self.request_id) != 32 or uuid.UUID(self.request_id).hex != self.request_id:
+            raise ValueError('Invalid private approval request ID')
+
+    def wire_note(self):
+        return {'role': 'developer', 'content': json.dumps({
+            'kind': 'detached-approval-review', 'request_id': self.request_id,
+        }, separators=(',', ':'))}
+
+
+_detached_input: ContextVar[tuple | None] = ContextVar('private_detached_approval_input', default=None)
+
+
+@contextmanager
+def _bind_detached_approval_input(agent, marker, validate, dispatch=None):
+    if type(marker) is not _DetachedApprovalInput or _detached_input.get() is not None:
+        raise ValueError('Invalid private turn scope')
+    validate()
+    token = _detached_input.set((agent, marker, validate, dispatch))
+    try:
+        yield
+    finally:
+        _detached_input.reset(token)
+
+
+def _private_approval_input(agent):
+    bound = _detached_input.get()
+    return bound[1:] if bound is not None and bound[0] is agent else None
 
 
 class WorkerSnapshot(list):

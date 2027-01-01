@@ -80,6 +80,15 @@ class _Pending:
         self.not_shown = False  # a window that could act said that it does not show this chat
         self.outcome = None  # set by whoever settles it before the wait ends: resolve, lock_answer, withdraw
 
+    def set_deadline(self, timeout):
+        self.timeout_s = timeout
+        self.deadline = time.monotonic() + timeout
+        self.params["deadline_ms"] = int((time.time() + timeout) * 1000)
+
+    def start_clarify_timer(self, timeout):
+        if self.method == "clarify" and self.qids and timeout is not None and timeout > 0:
+            self.set_deadline(timeout)
+
     def expired(self):
         return self.deadline is not None and time.monotonic() >= self.deadline
 
@@ -333,26 +342,27 @@ def renew(request_id, events) -> bool:
         if pending is None or pending.qids is None or pending.events is not events or pending.expired():
             return False
         if pending.timeout_s is not None:
-            pending.deadline = time.monotonic() + pending.timeout_s
-            pending.params["deadline_ms"] = int((time.time() + pending.timeout_s) * 1000)
+            pending.set_deadline(pending.timeout_s)
         pending.renewed = True
         return True
+
+
+def _can_deliver(events, target, recipients):
+    if target is not None:
+        return not getattr(target, "closed", False)
+    return bool(events.fanout.transports() if recipients is None else recipients)
 
 
 def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None,
          recipients=None, clarify_timing=False) -> tuple[_Pending | None, RequestOutcome]:
     """Send the request and wait: ``(pending, outcome)``. *pending* is None when nothing settled it
     (a batch keeps its locks, so it is returned however it ended); *outcome* is how it ended."""
-    if target is None and not (events.fanout.transports() if recipients is None else recipients):
-        return None, "undelivered"
-    if target is not None and getattr(target, "closed", False):
+    if not _can_deliver(events, target, recipients):
         return None, "undelivered"
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay, target)
-    if clarify_timing and method == "clarify" and qids and timeout is not None and timeout > 0:
-        pending.timeout_s = timeout
-        pending.deadline = time.monotonic() + timeout
-        pending.params["deadline_ms"] = int((time.time() + timeout) * 1000)
+    if clarify_timing:
+        pending.start_clarify_timer(timeout)
     if recipients is not None:
         pending.addressed, pending.recipients = True, frozenset(recipients)
     with _lock:

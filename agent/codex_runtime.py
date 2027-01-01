@@ -1481,7 +1481,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     import httpx as _httpx
     from openai import APIConnectionError as _APIConnectionError
     from agent import relay_llm
-    from agent.turn_context import _private_approval_input
+    from agent.turn_identity_projection import _private_approval_input
 
     private_review = _private_approval_input(agent) is not None
     transport_errors = (_httpx.RemoteProtocolError, _httpx.ReadTimeout, _httpx.ReadError, _httpx.ConnectError, ConnectionError)

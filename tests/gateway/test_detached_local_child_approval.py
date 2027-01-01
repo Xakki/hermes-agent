@@ -33,7 +33,7 @@ from tests.fixtures.storage_seed import seed_messages, settle_claim
 from tests.gateway.fixtures.storage_handles import storage_handle
 from tests.waiting import async_wait_until
 from tools import terminal_tool as terminal
-from agent.turn_context import _DetachedApprovalInput
+from agent.turn_identity_projection import _DetachedApprovalInput
 from persistence.conversation.messages import TranscriptRead
 from persistence.core.errors import AuthorityRefusal
 from gateway import session_automation

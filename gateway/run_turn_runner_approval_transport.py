@@ -34,6 +34,29 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def private_review_dispatch(agent, lease, request_id, generation, validate):
+    """Keep the two permitted operations inside the ticket's live ownership check."""
+    def dispatch(args):
+        from approval.gate import observe_local_review_candidate
+        from tools.context import host_feature_refusal
+
+        def decide():
+            if agent._interrupt_requested or host_feature_refusal('delegation', 'delegate_task'):
+                return None
+            if args == {'action': 'list'}:
+                return observe_local_review_candidate(lease, request_id, generation=generation)
+            if (set(args) == {'action', 'request_id', 'child_session_id', 'choice'}
+                    and args['action'] == 'review' and args['request_id'] == request_id
+                    and args['choice'] == 'deny' and type(args['child_session_id']) is str):
+                return observe_local_review_candidate(lease, request_id, generation=generation,
+                                                      choice='deny', child_session_id=args['child_session_id'])
+            return None
+
+        return validate(decide)
+
+    return dispatch
+
+
 def _schedule_detached_review(loop, authority, session_id, live, lease, request_id):
     from approval.gate import has_pending_local_review
 

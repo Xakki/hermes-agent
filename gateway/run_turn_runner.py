@@ -1431,14 +1431,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 reset_current_session_key(token)
 
     def _run_private_approval_input(self, agent, history, marker, user_input):
-        from agent.turn_context import _DetachedApprovalInput, _bind_detached_approval_input
+        from agent.turn_identity_projection import _DetachedApprovalInput, _bind_detached_approval_input
+        from gateway.run_turn_runner_approval_transport import private_review_dispatch
         from gateway.session_automation import _pending_detached_review, detached_review_turn
         from gateway.session_contract import SessionRef
         from gateway.session_ingress import owner_viewer_turn
         from persistence.core.errors import AuthorityRefusal
 
-        ctx = self._ctx
-        ticket = detached_review_turn.get()
+        ctx, ticket = self._ctx, detached_review_turn.get()
         if ticket is not None:
             if marker is not None:
                 raise AuthorityRefusal('admission_conflict')
@@ -1478,25 +1478,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
             return ticket.validate(apply=checked)
 
-        def dispatch(args):
-            from approval.gate import observe_local_review_candidate
-            from tools.context import host_feature_refusal
-
-            def decide():
-                if agent._interrupt_requested or host_feature_refusal('delegation', 'delegate_task'):
-                    return None
-                if args == {'action': 'list'}:
-                    return observe_local_review_candidate(lease, marker.request_id, generation=generation)
-                if (set(args) == {'action', 'request_id', 'child_session_id', 'choice'}
-                        and args['action'] == 'review' and args['request_id'] == marker.request_id
-                        and args['choice'] == 'deny' and type(args['child_session_id']) is str):
-                    return observe_local_review_candidate(lease, marker.request_id, generation=generation,
-                                                          choice='deny', child_session_id=args['child_session_id'])
-                return None
-
-            return validate(decide)
-
-        with _bind_detached_approval_input(agent, marker, validate, dispatch if ticket is not None else None):
+        dispatch = private_review_dispatch(agent, lease, marker.request_id, generation, validate) if ticket is not None else None
+        with _bind_detached_approval_input(agent, marker, validate, dispatch):
             return agent.run_conversation(None, conversation_history=history, task_id=ctx.session_id)
 
     def _finish_stream_consumer(self, result, agent_history, stream_consumer):
