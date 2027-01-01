@@ -82,7 +82,8 @@ export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
 export interface CanonicalGatewayEventMap {
   'approval.deadline': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { deadline_ms: number }
   'approval.request': CanonicalApprovalPrompt
-  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
+  /** `reason` names how the wait ended (`timeout`, `resolved`, ...); older gateways send none. */
+  'approval.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'> & { reason?: string }
   'clarify.request': CanonicalClarifyPrompt
   'clarify.settled': Pick<CanonicalSharedPrompt, 'execution_generation' | 'prompt_id'>
 }
@@ -127,6 +128,7 @@ export interface CompletionResponse {
 }
 
 export interface SlashExecResponse {
+  attachments_used?: boolean | null
   output?: string
   warning?: string
 }
@@ -173,7 +175,6 @@ export interface ConfigDisplayConfig {
   language?: string
   mouse_tracking?: boolean | null | number | string
   sections?: Record<string, string>
-  show_cost?: boolean
   show_reasoning?: boolean
   /** CLI/TUI status-bar field visibility filter (shared with the classic
    *  CLI bar — see display.status_bar.fields in configuration docs).

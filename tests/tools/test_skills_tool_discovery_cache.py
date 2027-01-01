@@ -131,8 +131,8 @@ def test_one_listing_gives_equivalent_kanban_gates_one_answer(tmp_path, monkeypa
 @pytest.mark.parametrize("prefix", ["", "\ufeff"])
 def test_command_scan_reuses_catalog_metadata(tmp_path, monkeypatch, prefix):
     """A short complete header has the same YAML view in both discovery consumers."""
-    from pathlib import Path
     from unittest.mock import patch
+    from utils import files
 
     from agent import skill_commands as sc
 
@@ -140,7 +140,7 @@ def test_command_scan_reuses_catalog_metadata(tmp_path, monkeypatch, prefix):
     skill.write_text(prefix + skill.read_text(encoding="utf-8"), encoding="utf-8")
     sc._skill_commands_by_key.clear()
     st.clear_skills_cache()
-    original_read = Path.read_text
+    original_read = files.read_regular_bytes
     reads = []
 
     def observe_read(path, *args, **kwargs):
@@ -148,7 +148,7 @@ def test_command_scan_reuses_catalog_metadata(tmp_path, monkeypatch, prefix):
             reads.append(path)
         return original_read(path, *args, **kwargs)
 
-    with patch.object(Path, "read_text", observe_read), patch.object(
+    with patch.object(files, "read_regular_bytes", observe_read), patch.object(
         skill_utils, "parse_frontmatter", wraps=skill_utils.parse_frontmatter
     ) as parse:
         commands = sc.scan_skill_commands()
@@ -226,7 +226,6 @@ def test_raw_metadata_survives_scope_views_but_not_changes_or_reload(tmp_path, m
 
 
 def test_metadata_failure_recovers_and_retention_is_bounded(tmp_path, monkeypatch):
-    from pathlib import Path
     from unittest.mock import patch
 
     from tools import skills_tool_metadata as metadata
@@ -234,7 +233,7 @@ def test_metadata_failure_recovers_and_retention_is_bounded(tmp_path, monkeypatc
     skills = [_write_skill(tmp_path, "cat", f"skill-{i}") / "SKILL.md" for i in range(3)]
     st.clear_skills_cache()
     monkeypatch.setattr(metadata, "_MAX_METADATA_FILES", 2)
-    with patch.object(Path, "read_text", side_effect=OSError("fixture read failed")):
+    with patch("utils.files.read_regular_bytes", side_effect=OSError("fixture read failed")):
         with pytest.raises(OSError, match="fixture read failed"):
             metadata.read_skill_metadata(skills[0])
     with patch.object(skill_utils, "parse_frontmatter", wraps=skill_utils.parse_frontmatter) as parse:

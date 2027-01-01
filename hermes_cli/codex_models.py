@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import Optional
 
 from hermes_cli.route_identity import normalize_route_base_url
 
 logger = logging.getLogger(__name__)
+
+# Seconds one catalog request may take. Some accounts' ``/models`` needs ~30 s: a caller gives up sooner,
+# and the background refresh it leaves behind (``models._spawn_swr_refresh``) waits out the slow answer.
+CATALOG_TIMEOUT: ContextVar[float] = ContextVar("codex_catalog_timeout", default=10.0)
+CATALOG_BACKGROUND_TIMEOUT = 60.0
 
 
 # Only models confirmed on ChatGPT Free belong in the shared offline picker.
@@ -142,6 +148,7 @@ def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) ->
 
     ``base_url`` is the host the credential is routed to (resolved together with it); the
     catalog is fetched there, never from a host the credential does not belong to (#121486).
+    A request that times out continues as a background refresh of the picker's disk cache.
     """
     try:
         from agent.model_metadata import _codex_catalog_probe_allowed
@@ -156,9 +163,12 @@ def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) ->
         headers = {"Authorization": f"Bearer {access_token}", **codex_account_headers(access_token)}
         from agent.model_metadata import fetch_codex_catalog_entries
         entries, _status = fetch_codex_catalog_entries(
-            lambda url: httpx.get(url, headers=headers, timeout=10), base_url=catalog_base)
+            lambda url: httpx.get(url, headers=headers, timeout=CATALOG_TIMEOUT.get()), base_url=catalog_base)
     except Exception as exc:
         logger.debug("Failed to fetch Codex models from API: %s", exc)
+        if "Timeout" in type(exc).__name__:
+            from hermes_cli.models import _spawn_swr_refresh
+            _spawn_swr_refresh("openai-codex")  # a no-op when this already is that refresh
         return []
 
     return _finalize_codex_models(_ranked_slugs(entries), _catalog_windows(entries))

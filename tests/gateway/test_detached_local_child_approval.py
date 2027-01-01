@@ -175,7 +175,7 @@ def _review_agent(monkeypatch, sid, request_id, decision, requests, *, toolset='
         return OpenAI(**kwargs)
 
     monkeypatch.setattr('agent.process_bootstrap.OpenAI', sdk_client)
-    monkeypatch.setattr('agent.context_compressor.get_model_context_length', lambda *_a, **_kw: 128000)
+    monkeypatch.setattr('agent.compaction.context_compressor.get_model_context_length', lambda *_a, **_kw: 128000)
     monkeypatch.setattr('agent.model_metadata.fetch_endpoint_model_metadata', lambda *_a, **_kw: {})
     monkeypatch.setattr('agent.usage_pricing.fetch_endpoint_model_metadata', lambda *_a, **_kw: {})
     monkeypatch.setattr('httpx.HTTPTransport.handle_request', lambda *_a, **_kw: pytest.fail('non-fixture HTTP request'))
